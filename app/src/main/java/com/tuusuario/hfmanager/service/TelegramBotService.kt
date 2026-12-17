@@ -245,7 +245,7 @@ class TelegramBotService : Service() {
         updateNotification("Bot escuchando comandos en Telegram...")
         UploadTracker.addLog("SYSTEM: Conexión establecida. Escuchando comandos en Telegram...")
 
-        sendTelegramMessage(settings.getTelegramChatId(), "🤖 ¡Servicio iniciado nativamente en tu celular Android!\nUsa /help para listar los comandos de control remoto.")
+        sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nEscribe /help para ver los comandos.")
 
         while (isBotRunning) {
             try {
@@ -429,9 +429,9 @@ class TelegramBotService : Service() {
                 val state = UploadTracker.currentState.value
                 if (state is UploadTracker.UploadState.Uploading || state is UploadTracker.UploadState.Processing) {
                     UploadTracker.triggerCancellation()
-                    sendTelegramMessage(chatId, "⏹️ *Señal de cancelación enviada.* Abortando la transmisión física de red de forma asíncrona...")
+                    sendTelegramMessage(chatId, "⏹️ Cancelando la subida...")
                 } else {
-                    sendTelegramMessage(chatId, "ℹ️ No hay ninguna subida activa en curso para cancelar.")
+                    sendTelegramMessage(chatId, "ℹ️ No hay ninguna subida en curso.")
                 }
             }
 
@@ -808,7 +808,7 @@ class TelegramBotService : Service() {
                         val folderUri = folderUriStr.toUri()
                         val documentFile = DocumentFile.fromTreeUri(applicationContext, folderUri)
                         if (documentFile == null || !documentFile.exists()) {
-                            sendTelegramMessage(chatId, "❌ Error de Scoped Storage: No se pudo leer la carpeta local.")
+                            sendTelegramMessage(chatId, "❌ No pude leer la carpeta de películas. Revisa el permiso de la app.")
                             return@launch
                         }
 
@@ -961,7 +961,7 @@ class TelegramBotService : Service() {
                 }
                 val ext = args[1]
 
-                sendTelegramMessage(chatId, "🔍 *Iniciando Sincronizacion Dual (IA + HF)...*\nEscaneando archivos locales y consultando repositorios remotos...")
+                sendTelegramMessage(chatId, "🔍 Revisando tus películas...\nVoy a comparar tu celular con Internet Archive y Hugging Face y subir lo que falte.")
                 UploadTracker.addLog("TELEGRAM: Comando /sync recibido.")
 
                 serviceScope.launch {
@@ -969,7 +969,7 @@ class TelegramBotService : Service() {
                         val folderUri = folderUriStr.toUri()
                         val documentFile = DocumentFile.fromTreeUri(applicationContext, folderUri)
                         if (documentFile == null || !documentFile.exists()) {
-                            sendTelegramMessage(chatId, "❌ Error de Scoped Storage: No se pudo leer la carpeta local.")
+                            sendTelegramMessage(chatId, "❌ No pude leer la carpeta de películas. Revisa el permiso de la app.")
                             return@launch
                         }
 
@@ -1093,23 +1093,23 @@ class TelegramBotService : Service() {
                         }
 
                         val finalReport = """
-                            ✅ *¡Sincronizacion Dual Completada!*
+                            ✅ *Sincronización terminada*
                             
-                            📈 *Estadisticas:*
-                            • Total procesados: $totalChecked
-                            • Renombrados localmente: $renamedCount
+                            📈 *Resumen:*
+                            • Películas revisadas: $totalChecked
+                            • Renombradas en tu celular: $renamedCount
                             • Subidos a Internet Archive: $uploadedToIa
                             • Respaldados en Hugging Face: $uploadedToHf
-                            • Omitidos (ya sincronizados): $skippedCount
+                            • Ya estaban en las dos nubes: $skippedCount
                             • Errores: $errors
                             
-                            ${if (errors > 0 || uploadedToIa > 0 || uploadedToHf > 0) summaryList.toString() else "_¡Tu catalogo local esta perfectamente sincronizado en ambas nubes! ✓_"}
+                            ${if (errors > 0 || uploadedToIa > 0 || uploadedToHf > 0) summaryList.toString() else "_No faltaba nada: todo ya estaba en Internet Archive y Hugging Face._"}
                         """.trimIndent()
 
                         sendTelegramMessage(chatId, finalReport)
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
                     } catch (e: Exception) {
-                        sendTelegramMessage(chatId, "❌ Error critico en sincronizacion dual: ${e.message}")
+                        sendTelegramMessage(chatId, "❌ La sincronización se detuvo.\nMotivo: ${e.message}")
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
                     }
                 }
@@ -1440,7 +1440,7 @@ class TelegramBotService : Service() {
         val folderUri = folderUriStr.toUri()
         val documentFile = DocumentFile.fromTreeUri(applicationContext, folderUri)
         if (documentFile == null || !documentFile.exists()) {
-            sendTelegramMessage(chatId, "❌ Error de Scoped Storage: No se pudo leer la carpeta local.")
+            sendTelegramMessage(chatId, "❌ No pude leer la carpeta de películas. Revisa el permiso de la app.")
             UploadTracker.addLog("PROCESS_ERROR: No se puede leer la carpeta de origen local.")
             return
         }
@@ -1623,7 +1623,7 @@ class TelegramBotService : Service() {
             var lastProgressNotificationTime = 0L
 
             // 📡 Enviamos el primer mensaje de progreso 0% de Internet Archive para capturar su ID
-            val initId = sendTelegramMessageSync(chatId, "📡 [1/2] Progreso de subida (Internet Archive): *0%* de `${iaMetadata.newName}`")
+            val initId = sendTelegramMessageSync(chatId, "⬆️ Paso 1 de 2: subiendo a Internet Archive\n`${iaMetadata.newName}`\n*0%*")
             if (initId != null) {
                 progressMessageId = initId
             }
@@ -1642,7 +1642,7 @@ class TelegramBotService : Service() {
                             val speedText = UploadTracker.currentState.value.let { 
                                 if (it is UploadTracker.UploadState.Uploading && it.speed.isNotEmpty()) " [${it.speed}]" else ""
                             }
-                            val progressText = "📡 [1/2] Progreso de subida (Internet Archive): *$pct%*$speedText de `${iaMetadata.newName}`"
+                            val progressText = "⬆️ Paso 1 de 2: subiendo a Internet Archive\n`${iaMetadata.newName}`\n*$pct%*$speedText"
                             updateNotification("Subiendo a IA: $pct% completado...")
 
                             serviceScope.launch {
@@ -1670,16 +1670,16 @@ class TelegramBotService : Service() {
             // Confirmar éxito de Fase 1
             val finalIaId = progressMessageId
             if (finalIaId != null) {
-                editTelegramMessageSync(chatId, finalIaId, "✅ [1/2] ¡Subido con éxito a Internet Archive! ✓\n`https://archive.org/details/$iaItemId`")
+                editTelegramMessageSync(chatId, finalIaId, "✅ Paso 1 de 2 listo: ya está en Internet Archive\n`https://archive.org/details/$iaItemId`")
             }
 
             // --- FASE 2: SINCRONIZAR RESPALDO EN SEGUNDO PLANO A HUGGING FACE ---
             if (hfRepoId.isNotEmpty() && settings.getHfBackupToken().isNotEmpty()) {
-                sendTelegramMessage(chatId, "🔄 [2/2] Iniciando sincronización de respaldo en Hugging Face en segundo plano...")
+                sendTelegramMessage(chatId, "🔄 Paso 2 de 2: ahora el respaldo en Hugging Face...")
                 updateNotification("Sincronizando a Hugging Face: ${hfMetadata.newName}...")
 
                 // Enviamos mensaje de progreso inicial para Hugging Face LFS
-                val hfInitId = sendTelegramMessageSync(chatId, "📡 [2/2] Sincronizando respaldo (Hugging Face): *0%* de `${hfMetadata.newName}`")
+                val hfInitId = sendTelegramMessageSync(chatId, "⬆️ Paso 2 de 2: respaldando en Hugging Face\n`${hfMetadata.newName}`\n*0%*")
                 if (hfInitId != null) {
                     progressMessageId = hfInitId
                 }
@@ -1700,7 +1700,7 @@ class TelegramBotService : Service() {
                                 val speedText = UploadTracker.currentState.value.let { 
                                     if (it is UploadTracker.UploadState.Uploading && it.speed.isNotEmpty()) " [${it.speed}]" else ""
                                 }
-                                val progressText = "📡 [2/2] Sincronizando respaldo (Hugging Face): *$pct%*$speedText de `${hfMetadata.newName}`"
+                                val progressText = "⬆️ Paso 2 de 2: respaldando en Hugging Face\n`${hfMetadata.newName}`\n*$pct%*$speedText"
                                 updateNotification("Sincronizando a HF: $pct% completado...")
 
                                 serviceScope.launch {
@@ -1728,12 +1728,12 @@ class TelegramBotService : Service() {
                 // Confirmar éxito de Fase 2
                 val finalHfId = progressMessageId
                 if (finalHfId != null) {
-                    editTelegramMessageSync(chatId, finalHfId, "✅ [2/2] ¡Respaldo completado en Hugging Face! ✓\n$hfResult")
+                    editTelegramMessageSync(chatId, finalHfId, "✅ Paso 2 de 2 listo: respaldo guardado en Hugging Face\n$hfResult")
                 }
 
-                sendTelegramMessage(chatId, "🎉 *¡Doble Sincronización Exitosa!*\nPelícula publicada de manera segura en Internet Archive y respaldada con commit verificado en Hugging Face.")
+                sendTelegramMessage(chatId, "🎉 Listo. La película quedó en Internet Archive y respaldada en Hugging Face, con el mismo nombre en los dos.")
             } else {
-                sendTelegramMessage(chatId, "⚠️ *Advertencia:* Sincronización de Hugging Face omitida porque no has configurado tu token o repositorio de backup.")
+                sendTelegramMessage(chatId, "⚠️ No se hizo el respaldo en Hugging Face: falta tu token o el repositorio en Ajustes.")
             }
 
             updateNotification("Bot de Telegram listo")
@@ -1744,10 +1744,10 @@ class TelegramBotService : Service() {
                 if (progressMessageId != null) {
                     editTelegramMessageSync(chatId, progressMessageId, "🛑 *Subida cancelada por el usuario.* Transmisión de red detenida.")
                 }
-                sendTelegramMessage(chatId, "⏹️ *Subida cancelada:* La transmisión física de bytes se detuvo correctamente.")
+                sendTelegramMessage(chatId, "⏹️ Subida cancelada.")
                 UploadTracker.updateState(UploadTracker.UploadState.Idle)
             } else {
-                sendTelegramMessage(chatId, "❌ *Error durante la subida:* ${e.message}\nEl servicio mantendrá la conexión persistente para reintentar.")
+                sendTelegramMessage(chatId, "❌ La subida falló.\nMotivo: ${e.message}\nPuedes volver a intentarlo con /sync.")
                 UploadTracker.updateState(UploadTracker.UploadState.Error(originalName, e.message ?: "Fallo inesperado"))
             }
             UploadTracker.resetCancellation()
