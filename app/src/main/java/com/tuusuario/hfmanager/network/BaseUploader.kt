@@ -17,12 +17,12 @@ abstract class BaseUploader(
      */
     fun cleanMovieName(fileName: String): String {
         var cleaned = fileName.substringBeforeLast(".")
-        cleaned = cleaned.replace(Regex("(?i)\\b\\d+x\\d+\\b"), "")
-        cleaned = cleaned.replace(Regex("(?i)\\b\\d+p\\b"), "")
-        cleaned = cleaned.replace(Regex("(?i)\\b\\d+k\\b"), "")
+        cleaned = cleaned.replace(RESOLUTION_REGEX, "")
+        cleaned = cleaned.replace(P_REGEX, "")
+        cleaned = cleaned.replace(K_REGEX, "")
         cleaned = cleaned.replace("-", " ").replace("_", " ")
-        cleaned = cleaned.replace(Regex("\\b\\d+\\b"), "")
-        cleaned = cleaned.replace(Regex("\\s+"), " ").trim()
+        cleaned = cleaned.replace(NUMBER_REGEX, "")
+        cleaned = cleaned.replace(SPACE_REGEX, " ").trim()
         return cleaned
     }
 
@@ -33,22 +33,22 @@ abstract class BaseUploader(
         val nameWithoutExt = filename.substringBeforeLast(".")
         
         // Patrón tmdb_123_
-        val patternUnderscore = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+        val patternUnderscore = TMDB_UNDERSCORE
         val matcherUnderscore = patternUnderscore.matcher(nameWithoutExt)
         if (matcherUnderscore.find()) return matcherUnderscore.group(1) ?: ""
 
         // Patrón [tmdb-123]
-        val patternBracket = java.util.regex.Pattern.compile("\\[tmdb-(\\d+)]", java.util.regex.Pattern.CASE_INSENSITIVE)
+        val patternBracket = TMDB_BRACKET
         val matcherBracket = patternBracket.matcher(nameWithoutExt)
         if (matcherBracket.find()) return matcherBracket.group(1) ?: ""
 
         // Patrón tmdb_123
-        val patternSimple = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        val patternSimple = TMDB_SIMPLE
         val matcherSimple = patternSimple.matcher(nameWithoutExt)
         if (matcherSimple.find()) return matcherSimple.group(1) ?: ""
         
         // Fallback: Cualquier secuencia de 5 a 8 dígitos (IDs típicos de TMDB)
-        val patternFallback = java.util.regex.Pattern.compile("(\\d{5,8})")
+        val patternFallback = TMDB_FALLBACK
         val matcherFallback = patternFallback.matcher(nameWithoutExt)
         if (matcherFallback.find()) return matcherFallback.group(1) ?: ""
 
@@ -88,5 +88,17 @@ abstract class BaseUploader(
             val json = JSONObject(bodyStr)
             return@withContext json.getString("title")
         }
+    }
+
+    companion object {
+        private val RESOLUTION_REGEX = Regex("(?i)\\b\\d+x\\d+\\b")
+        private val P_REGEX = Regex("(?i)\\b\\d+p\\b")
+        private val K_REGEX = Regex("(?i)\\b\\d+k\\b")
+        private val NUMBER_REGEX = Regex("\\b\\d+\\b")
+        private val SPACE_REGEX = Regex("\\s+")
+        private val TMDB_UNDERSCORE = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+        private val TMDB_BRACKET = java.util.regex.Pattern.compile("\\[tmdb-(\\d+)]", java.util.regex.Pattern.CASE_INSENSITIVE)
+        private val TMDB_SIMPLE = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        private val TMDB_FALLBACK = java.util.regex.Pattern.compile("(\\d{5,8})")
     }
 }
