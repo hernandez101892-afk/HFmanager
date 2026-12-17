@@ -24,6 +24,10 @@ import com.tuusuario.hfmanager.data.UploadTracker
 import com.tuusuario.hfmanager.network.HfLfsUploader
 import com.tuusuario.hfmanager.network.ArchiveUploader
 
+private val TMDB_UNDERSCORE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+private val TMDB_FALLBACK_PATTERN = java.util.regex.Pattern.compile("(\\d{5,8})")
+
 /**
  * Interceptor de red para reintentar de forma autónoma las consultas del Long Polling
  * de Telegram o el borrado de archivos en caso de micro-cortes o fallos de Wi-Fi.
@@ -73,12 +77,12 @@ class BotRetryInterceptor(
 class TelegramBotService : Service() {
     private fun extractTmdbId(filename: String): String {
         val nameWithoutExt = filename.substringBeforeLast(".")
-        val patternUnderscore = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+        val patternUnderscore = TMDB_UNDERSCORE_PATTERN
         val matcherUnderscore = patternUnderscore.matcher(nameWithoutExt)
         if (matcherUnderscore.find()) {
             return matcherUnderscore.group(1) ?: ""
         }
-        val patternSimple = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+        val patternSimple = TMDB_SIMPLE_PATTERN
         val matcherSimple = patternSimple.matcher(nameWithoutExt)
         if (matcherSimple.find()) {
             return matcherSimple.group(1) ?: ""
@@ -97,7 +101,7 @@ class TelegramBotService : Service() {
                 return tmdbPart
             }
         }
-        val patternFallback = java.util.regex.Pattern.compile("(\\d{5,8})")
+        val patternFallback = TMDB_FALLBACK_PATTERN
         val matcherFallback = patternFallback.matcher(nameWithoutExt)
         if (matcherFallback.find()) {
             return matcherFallback.group(1) ?: ""
