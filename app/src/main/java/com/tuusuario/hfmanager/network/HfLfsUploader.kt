@@ -133,9 +133,7 @@ class HfLfsUploader(
 
         UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Renombrando archivo según metadatos..."))
 
-        val cleanExtension = if (extension.startsWith(".")) extension else ".$extension"
-        val shortHash = sha256.take(8)
-        val newName = "videos/tmdb_${tmdbId}_$shortHash$cleanExtension"
+        val newName = MovieNaming.hfPath(tmdbId, sha256, extension)
 
         UploadTracker.addLog("PROCESS: Ruta y nombre de destino: $newName")
         return@withContext FileMetadata(originalName, newName, size, sha256)

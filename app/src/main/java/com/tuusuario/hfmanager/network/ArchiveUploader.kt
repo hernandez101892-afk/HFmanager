@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okio.BufferedSink
 import org.json.JSONObject
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import com.tuusuario.hfmanager.data.UploadTracker
 
@@ -96,38 +97,25 @@ class ArchiveUploader(
             }
         }
 
-        UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Preparando metadatos para Internet Archive..."))
+        UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Calculando hash SHA-256 de forma asíncrona..."))
 
-        // Optimize: If size is unknown, we'll calculate it during streaming or here if strictly needed
-        if (size == 0L) {
-             resolver.openInputStream(uri)?.use { it.available().toLong().also { size = it } }
-             if (size == 0L) { // Fallback manual count if available() is not reliable
-                 resolver.openInputStream(uri)?.use { input ->
-                     val buffer = ByteArray(1024 * 1024)
-                     var read: Int
-                     while (input.read(buffer).also { read = it } != -1) {
-                         size += read
-                     }
-                 }
-             }
-        }
-
-        val cleanExtension = if (extension.startsWith(".")) extension else ".${extension}"
-        var cleanTitle = "Pelicula"
-        var yearSuffix = ""
-
-        try {
-            if (tmdbApiKey.isNotEmpty() && tmdbId.isNotEmpty()) {
-                cleanTitle = fetchMovieTitleFromTmdb(tmdbId)
-                // To get the year, we'd need another call or extend BaseUploader to handle year
-                // For now, let's just use the title to keep it simple as a refactor
+        // Mismo hash y mismo nombre que Hugging Face: tmdb_<id>_<hash8>.<ext>
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(128 * 1024)
+        var bytesRead: Int
+        var calculatedSize: Long = 0
+        resolver.openInputStream(uri)?.use { inputStream ->
+            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                if (UploadTracker.isCancelled.value) {
+                    throw IOException("Operation cancelled by user")
+                }
+                digest.update(buffer, 0, bytesRead)
+                calculatedSize += bytesRead
             }
-        } catch (e: Exception) {
-            cleanTitle = "Pelicula_TMDB_$tmdbId"
-        }
-
-        val safeTitle = cleanTitle.replace(Regex("[\\\\/:*?\"<>|]"), "")
-        val newName = "$safeTitle$yearSuffix [tmdb-$tmdbId]$cleanExtension"
+        } ?: throw IOException("No se pudo abrir el flujo de entrada para el archivo local")
+        if (size == 0L) size = calculatedSize
+        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+        val newName = MovieNaming.fileName(tmdbId, sha256, extension)
 
         return@withContext FileMetadata(originalName, newName, size)
     }
