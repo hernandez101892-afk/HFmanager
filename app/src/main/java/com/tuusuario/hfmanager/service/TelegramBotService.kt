@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
@@ -149,7 +150,9 @@ class TelegramBotService : Service() {
         }
 
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Iniciando controlador asíncrono de Telegram Bot..."))
+        startForeground(NOTIFICATION_ID, buildNotification("Bot activo. Puedes usar tu celular para otra cosa."))
+        acquireWakeLock()
+        observeUploadProgress()
 
         if (intent?.action == ACTION_EXECUTE_COMMAND) {
             val commandText = intent.getStringExtra(EXTRA_COMMAND)
@@ -175,10 +178,51 @@ class TelegramBotService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseWakeLock()
         super.onDestroy()
         isBotRunning = false
         serviceJob.cancel()
         UploadTracker.addLog("SYSTEM: Servicio detenido por el usuario o sistema.")
+    }
+
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var progressJob: Job? = null
+    private var lastNotifiedPercent = -1
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HFManager:UploadWakeLock").apply {
+            setReferenceCounted(false)
+            acquire(6 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        wakeLock = null
+    }
+
+    private fun observeUploadProgress() {
+        if (progressJob?.isActive == true) return
+        progressJob = serviceScope.launch {
+            UploadTracker.currentState.collect { state ->
+                when (state) {
+                    is UploadTracker.UploadState.Uploading -> {
+                        val pct = (state.progress * 100).toInt()
+                        if (pct != lastNotifiedPercent) {
+                            lastNotifiedPercent = pct
+                            updateNotification("Subiendo ${state.newName.substringAfterLast("/")} — $pct%")
+                        }
+                    }
+                    is UploadTracker.UploadState.Processing -> updateNotification(state.step)
+                    is UploadTracker.UploadState.Success -> { lastNotifiedPercent = -1; updateNotification("Listo: ${state.fileName}") }
+                    is UploadTracker.UploadState.Error -> { lastNotifiedPercent = -1; updateNotification("Falló: ${state.errorMessage}") }
+                    is UploadTracker.UploadState.Idle -> { lastNotifiedPercent = -1; updateNotification("Bot activo. Puedes usar tu celular para otra cosa.") }
+                }
+            }
+        }
     }
 
     private fun createNotificationChannel() {
