@@ -51,6 +51,10 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
+private val TMDB_UNDERSCORE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+private val TMDB_FALLBACK_PATTERN = java.util.regex.Pattern.compile("(\\d{5,8})")
+
 // ---- PALETA DE COLORES CYBERPUNK / HIGH-TECH ----
 private val CyberDarkSpace = Color(0xFF060913)
 private val CyberSlate = Color(0xFF0F1524)
@@ -1264,6 +1268,11 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                         errorCount++
                                     }
                                 }
+
+                                // Mismo nombre en local que en Hugging Face e Internet Archive
+                                if (oldName != metadata.newName && file.renameTo(metadata.newName)) {
+                                    consoleLogs.add("📱 Renombrado local: '$oldName' -> '${metadata.newName}'")
+                                }
                             }
 
                             consoleLogs.add("🏁 Sincronización y diagnóstico completados.")
@@ -1537,12 +1546,12 @@ fun TechTextField(
 
 private fun extractTmdbId(filename: String): String {
     val nameWithoutExt = filename.substringBeforeLast(".")
-    val patternUnderscore = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
+    val patternUnderscore = TMDB_UNDERSCORE_PATTERN
     val matcherUnderscore = patternUnderscore.matcher(nameWithoutExt)
     if (matcherUnderscore.find()) {
         return matcherUnderscore.group(1) ?: ""
     }
-    val patternSimple = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+    val patternSimple = TMDB_SIMPLE_PATTERN
     val matcherSimple = patternSimple.matcher(nameWithoutExt)
     if (matcherSimple.find()) {
         return matcherSimple.group(1) ?: ""
@@ -1561,7 +1570,7 @@ private fun extractTmdbId(filename: String): String {
             return tmdbPart
         }
     }
-    val patternFallback = java.util.regex.Pattern.compile("(\\d{5,8})")
+    val patternFallback = TMDB_FALLBACK_PATTERN
     val matcherFallback = patternFallback.matcher(nameWithoutExt)
     if (matcherFallback.find()) {
         return matcherFallback.group(1) ?: ""
