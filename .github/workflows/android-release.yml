@@ -15,14 +15,18 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Restaurar llave de firma
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > hfmanager-release.p12
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > hfmanager-release.p12
+          test -s hfmanager-release.p12 || { echo "::error::Falta el secreto KEYSTORE_BASE64 o está vacío"; exit 1; }
       - name: Compilar release firmado
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/hfmanager-release.p12
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: hfmanager
           KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: ./gradlew assembleRelease
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
       - name: Subir APK
         uses: actions/upload-artifact@v4
         with:
