@@ -296,7 +296,8 @@ class HfLfsUploader(
         val ndjsonBody = JSONObject().apply {
             put("key", "header")
             put("value", JSONObject().apply {
-                put("summary", "Subida LFS: ${metadata.newName}")
+                put("summary", "Subida LFS: " + metadata.newName.ifBlank { "pelicula" })
+                put("description", "")
             })
         }.toString() + "\n" + JSONObject().apply {
             put("key", "lfsFile")
