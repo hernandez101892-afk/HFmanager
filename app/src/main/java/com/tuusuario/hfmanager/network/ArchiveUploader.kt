@@ -159,6 +159,8 @@ class ArchiveUploader(
             .addHeader("x-archive-queue-derive", "1")
             .addHeader("x-archive-meta-mediatype", "movies")
             .addHeader("x-amz-auto-make-bucket", "1")
+            .addHeader("x-archive-auto-make-bucket", "1")
+            .addHeader("x-archive-size-hint", metadata.size.toString())
             .put(streamingBody)
             .build()
 
