@@ -313,7 +313,7 @@ class HfLfsUploader(
             .url(commitUrl)
             .addHeader("Authorization", "Bearer $hfToken")
             .addHeader("Content-Type", "application/x-ndjson")
-            .post(ndjsonBody.toRequestBody("application/x-ndjson".toMediaType()))
+            .post(ndjsonBody.toByteArray(Charsets.UTF_8).toRequestBody("application/x-ndjson".toMediaType()))
             .build()
 
         client.newCall(commitRequest).execute().use { commitResponse ->
