@@ -643,6 +643,7 @@ class TelegramBotService : Service() {
                             put("key", "header")
                             put("value", JSONObject().apply {
                                 put("summary", "Eliminado de forma remota via Telegram Bot: $pathInRepo")
+                                put("description", "")
                             })
                         }
                         val delOp = JSONObject().apply {
@@ -1413,6 +1414,7 @@ class TelegramBotService : Service() {
                             put("key", "header")
                             put("value", JSONObject().apply {
                                 put("summary", "Actualizada lista de reproduccion IPTV peliculas.m3u")
+                                put("description", "")
                             })
                         }
                         val fileJson = JSONObject().apply {
