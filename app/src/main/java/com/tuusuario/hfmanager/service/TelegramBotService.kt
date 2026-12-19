@@ -1430,7 +1430,15 @@ class TelegramBotService : Service() {
                             })
                         }
 
-                        val ndjsonBody = headerJson.toString() + "\n" + fileJson.toString() + "\n"
+                        val hfFileJson = JSONObject().apply {
+                            put("key", "file")
+                            put("value", JSONObject().apply {
+                                put("path", "hf_peliculas.m3u")
+                                put("content", android.util.Base64.encodeToString(m3uContent.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
+                                put("encoding", "base64")
+                            })
+                        }
+                        val ndjsonBody = headerJson.toString() + "\n" + fileJson.toString() + "\n" + hfFileJson.toString() + "\n"
                         val ndjsonBytes = ndjsonBody.toByteArray(Charsets.UTF_8)
 
                         val commitRequest = Request.Builder()
