@@ -8,6 +8,15 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
 
+object SharedHttp {
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(30, java.util.concurrent.TimeUnit.MINUTES)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
 abstract class BaseUploader(
     protected val tmdbApiKey: String,
     protected val client: OkHttpClient
