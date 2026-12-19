@@ -21,7 +21,7 @@ abstract class BaseUploader(
         cleaned = cleaned.replace(P_REGEX, "")
         cleaned = cleaned.replace(K_REGEX, "")
         cleaned = cleaned.replace("-", " ").replace("_", " ")
-        cleaned = cleaned.replace(NUMBER_REGEX, "")
+        cleaned = cleaned.replace(YEAR_REGEX, "")
         cleaned = cleaned.replace(SPACE_REGEX, " ").trim()
         return cleaned
     }
@@ -60,18 +60,22 @@ abstract class BaseUploader(
      */
     suspend fun fetchMovieIdFromTmdb(movieName: String): String = withContext(Dispatchers.IO) {
         if (tmdbApiKey.isEmpty()) throw IllegalStateException("La API Key de TMDB no está configurada")
-        val encodedName = Uri.encode(movieName)
-        val url = "https://api.themoviedb.org/3/search/movie?api_key=$tmdbApiKey&query=$encodedName&language=es-MX"
-        val request = Request.Builder().url(url).build()
-
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Error al conectar con TMDB (Código ${response.code})")
-            val bodyStr = response.body?.string() ?: throw IOException("Respuesta vacía de TMDB")
-            val json = JSONObject(bodyStr)
-            val results = json.getJSONArray("results")
-            if (results.length() == 0) throw IOException("No se encontró película para '$movieName'")
-            return@withContext results.getJSONObject(0).getInt("id").toString()
+        val sinAcentos = java.text.Normalizer.normalize(movieName, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+        val variantes = listOf(movieName, sinAcentos).distinct()
+        for (variante in variantes) {
+            for (idioma in listOf("es-MX", "es-ES", "en-US")) {
+                val url = "https://api.themoviedb.org/3/search/movie?api_key=$tmdbApiKey&query=${Uri.encode(variante)}&language=$idioma&include_adult=true"
+                val request = Request.Builder().url(url).build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("Error al conectar con TMDB (Código ${response.code})")
+                    val bodyStr = response.body?.string() ?: throw IOException("Respuesta vacía de TMDB")
+                    val results = JSONObject(bodyStr).getJSONArray("results")
+                    if (results.length() > 0) return@withContext results.getJSONObject(0).getInt("id").toString()
+                }
+            }
         }
+        throw IOException("No se encontró película para '$movieName'")
     }
 
     /**
@@ -94,7 +98,7 @@ abstract class BaseUploader(
         private val RESOLUTION_REGEX = Regex("(?i)\\b\\d+x\\d+\\b")
         private val P_REGEX = Regex("(?i)\\b\\d+p\\b")
         private val K_REGEX = Regex("(?i)\\b\\d+k\\b")
-        private val NUMBER_REGEX = Regex("\\b\\d+\\b")
+        private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
         private val SPACE_REGEX = Regex("\\s+")
         private val TMDB_UNDERSCORE = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
         private val TMDB_BRACKET = java.util.regex.Pattern.compile("\\[tmdb-(\\d+)]", java.util.regex.Pattern.CASE_INSENSITIVE)
