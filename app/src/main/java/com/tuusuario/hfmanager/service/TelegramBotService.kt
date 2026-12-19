@@ -289,7 +289,7 @@ class TelegramBotService : Service() {
         updateNotification("Bot escuchando comandos en Telegram...")
         UploadTracker.addLog("SYSTEM: Conexión establecida. Escuchando comandos en Telegram...")
 
-        sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nEscribe /help para ver los comandos.")
+        sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nToca un botón:", withMenu = true)
 
         while (isBotRunning) {
             try {
@@ -321,6 +321,14 @@ class TelegramBotService : Service() {
         for (i in 0 until result.length()) {
             val update = result.getJSONObject(i)
             lastUpdateId = update.getInt("update_id")
+
+            if (update.has("callback_query")) {
+                val callback = update.getJSONObject("callback_query")
+                val chatId = callback.getJSONObject("message").getJSONObject("chat").getLong("id").toString()
+                val data = callback.optString("data", "")
+                answerCallbackQuery(callback.getString("id"))
+                if (data.isNotEmpty()) handleTelegramCommand(chatId, data)
+            }
 
             if (update.has("message")) {
                 val message = update.getJSONObject("message")
@@ -376,7 +384,7 @@ class TelegramBotService : Service() {
                     🎯 `/select <tipo> <repo_id>` - Selecciona al instante el repositorio y tipo de sincronización activo en tu celular de forma remota.
                     🗑️ `/delete <archivo>` - Borrar un archivo remoto del Dataset.
                 """.trimIndent()
-                sendTelegramMessage(chatId, helpText)
+                sendTelegramMessage(chatId, helpText, withMenu = true)
                 UploadTracker.addLog("TELEGRAM: Respondiendo ayuda /help")
             }
 
@@ -1813,7 +1821,34 @@ class TelegramBotService : Service() {
         }
     }
 
-    private fun sendTelegramMessage(chatId: String, text: String) {
+    private fun mainMenuMarkup(): JSONObject {
+        fun button(text: String, data: String) = JSONObject().apply {
+            put("text", text); put("callback_data", data)
+        }
+        val rows = org.json.JSONArray().apply {
+            put(org.json.JSONArray().apply { put(button("🔄 Sincronizar MP4", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
+            put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📁 Listar", "/list")) })
+            put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("⚙️ Configuración", "/config")) })
+            put(org.json.JSONArray().apply { put(button("🛑 Cancelar", "/cancel")); put(button("❓ Ayuda", "/help")) })
+        }
+        return JSONObject().put("inline_keyboard", rows)
+    }
+
+    private fun answerCallbackQuery(callbackId: String) {
+        val botToken = settings.getTelegramToken()
+        if (botToken.isEmpty()) return
+        val json = JSONObject().put("callback_query_id", callbackId)
+        val request = Request.Builder()
+            .url("https://api.telegram.org/bot$botToken/answerCallbackQuery")
+            .post(json.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {}
+            override fun onResponse(call: Call, response: Response) { response.close() }
+        })
+    }
+
+    private fun sendTelegramMessage(chatId: String, text: String, withMenu: Boolean = false) {
         val botToken = settings.getTelegramToken()
         if (botToken.isEmpty() || chatId.isEmpty()) return
 
@@ -1822,6 +1857,7 @@ class TelegramBotService : Service() {
             put("chat_id", chatId)
             put("text", text)
             put("parse_mode", "Markdown")
+            if (withMenu) put("reply_markup", mainMenuMarkup())
         }
 
         val request = Request.Builder()
