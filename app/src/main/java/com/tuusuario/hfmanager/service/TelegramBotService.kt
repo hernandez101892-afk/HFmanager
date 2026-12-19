@@ -1488,6 +1488,44 @@ class TelegramBotService : Service() {
                 }
             }
 
+            "/backup" -> {
+                serviceScope.launch {
+                    try {
+                        val folder = DocumentFile.fromTreeUri(applicationContext, settings.getTargetFolderUri().toUri())
+                            ?: throw Exception("Carpeta no configurada")
+                        folder.findFile("hfmanager-backup.json")?.delete()
+                        val file = folder.createFile("application/json", "hfmanager-backup.json")
+                            ?: throw Exception("No pude crear el archivo")
+                        val json = JSONObject().apply {
+                            put("hfToken", settings.getHfBackupToken()); put("hfRepo", settings.getHfBackupRepo())
+                            put("iaAccess", settings.getToken()); put("iaSecret", settings.getTargetRepoType())
+                            put("iaItem", settings.getTargetRepo()); put("tmdb", settings.getTmdbKey())
+                            put("telegramToken", settings.getTelegramToken()); put("telegramChat", settings.getTelegramChatId())
+                            put("folderUri", settings.getTargetFolderUri())
+                        }
+                        contentResolver.openOutputStream(file.uri)?.use { it.write(json.toString().toByteArray()) }
+                        sendTelegramMessage(chatId, "💾 Respaldo guardado en tu carpeta: hfmanager-backup.json\nGuárdalo aparte; trae tus tokens. Para restaurar: /restore", withMenu = true)
+                    } catch (e: Exception) { sendTelegramMessage(chatId, "❌ Error de respaldo: ${e.message}") }
+                }
+            }
+
+            "/restore" -> {
+                serviceScope.launch {
+                    try {
+                        val folder = DocumentFile.fromTreeUri(applicationContext, settings.getTargetFolderUri().toUri())
+                            ?: throw Exception("Carpeta no configurada")
+                        val file = folder.findFile("hfmanager-backup.json") ?: throw Exception("No encontré hfmanager-backup.json en tu carpeta")
+                        val text = contentResolver.openInputStream(file.uri)?.bufferedReader()?.readText() ?: throw Exception("Archivo vacío")
+                        val json = JSONObject(text)
+                        settings.saveHfBackupToken(json.optString("hfToken")); settings.saveHfBackupRepo(json.optString("hfRepo"))
+                        settings.saveToken(json.optString("iaAccess")); settings.saveTargetRepoType(json.optString("iaSecret"))
+                        settings.saveTargetRepo(json.optString("iaItem")); settings.saveTmdbKey(json.optString("tmdb"))
+                        settings.saveTelegramToken(json.optString("telegramToken")); settings.saveTelegramChatId(json.optString("telegramChat"))
+                        sendTelegramMessage(chatId, "✅ Ajustes restaurados desde hfmanager-backup.json. Reinicia el bot.", withMenu = true)
+                    } catch (e: Exception) { sendTelegramMessage(chatId, "❌ Error al restaurar: ${e.message}") }
+                }
+            }
+
             "/catalog" -> {
                 serviceScope.launch {
                     try {
@@ -1881,7 +1919,7 @@ class TelegramBotService : Service() {
         val rows = org.json.JSONArray().apply {
             put(org.json.JSONArray().apply { put(button("🔄 Sincronizar MP4", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
             put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")) })
-            put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("⚙️ Configuración", "/config")) })
+            put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("💾 Respaldo", "/backup")) })
             put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
         }
         return JSONObject().put("inline_keyboard", rows)
