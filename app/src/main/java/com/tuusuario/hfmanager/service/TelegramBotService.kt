@@ -981,6 +981,8 @@ class TelegramBotService : Service() {
 
                         sendTelegramMessage(chatId, finalReport)
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
+                        // Regenerar el M3U solo, con el catalogo ya actualizado
+                        handleTelegramCommand(chatId, "/m3u")
                     } catch (e: Exception) {
                         sendTelegramMessage(chatId, "❌ Error crítico durante la reparación: ${e.message}")
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
@@ -1153,6 +1155,8 @@ class TelegramBotService : Service() {
 
                         sendTelegramMessage(chatId, finalReport)
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
+                        // Regenerar el M3U solo, con el catalogo ya actualizado
+                        handleTelegramCommand(chatId, "/m3u")
                     } catch (e: Exception) {
                         sendTelegramMessage(chatId, "❌ La sincronización se detuvo.\nMotivo: ${e.message}")
                         UploadTracker.updateState(UploadTracker.UploadState.Idle)
