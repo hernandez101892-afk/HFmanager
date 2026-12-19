@@ -120,10 +120,7 @@ class TelegramBotService : Service() {
     private var lastUpdateId = 0
 
     // ⚙️ OkHttpClient para Telegram con tiempos de espera ampliados (120s) y reintentos automatizados
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(120, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+    private val client = com.tuusuario.hfmanager.network.SharedHttp.client.newBuilder()
         .addInterceptor(BotRetryInterceptor(maxRetries = 5, baseDelayMillis = 1500))
         .build()
 
@@ -289,7 +286,12 @@ class TelegramBotService : Service() {
         updateNotification("Bot escuchando comandos en Telegram...")
         UploadTracker.addLog("SYSTEM: Conexión establecida. Escuchando comandos en Telegram...")
 
-        sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nToca un botón:", withMenu = true)
+        val pending = getSharedPreferences("hfmanager_pending", MODE_PRIVATE).getString("pending_command", null)
+        if (pending != null) {
+            sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido. Quedó pendiente: `$pending`\nToca Sincronizar/Reparar para reanudar (lo ya subido se omite solo).", withMenu = true)
+        } else {
+            sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nToca un botón:", withMenu = true)
+        }
 
         while (isBotRunning) {
             try {
@@ -361,6 +363,9 @@ class TelegramBotService : Service() {
             args[0].lowercase()
         }
         
+        if (command in listOf("/sync", "/repair", "/cleanup")) {
+            getSharedPreferences("hfmanager_pending", MODE_PRIVATE).edit().putString("pending_command", trimmedText).apply()
+        }
         UploadTracker.addLog("TELEGRAM: Comando recibido: '$trimmedText' de chat $chatId")
 
         when (command) {
@@ -1483,6 +1488,18 @@ class TelegramBotService : Service() {
                 }
             }
 
+            "/catalog" -> {
+                serviceScope.launch {
+                    try {
+                        val ia = getArchiveUploader().listArchiveFilesDetailed(settings.getTargetRepo())
+                            .count { it.source == "original" && it.name.startsWith("tmdb_") }
+                        sendTelegramMessage(chatId, "📚 Catálogo\nInternet Archive (copia nueva): $ia películas\nReproductor: abre tu espacio Reproductor tipo Netflix en Muse.", withMenu = true)
+                    } catch (e: Exception) {
+                        sendTelegramMessage(chatId, "❌ Error de catálogo: ${e.message}")
+                    }
+                }
+            }
+
             "/cleanup" -> {
                 val iaItemId = settings.getTargetRepo()
                 if (iaItemId.isEmpty()) {
@@ -1863,7 +1880,7 @@ class TelegramBotService : Service() {
         }
         val rows = org.json.JSONArray().apply {
             put(org.json.JSONArray().apply { put(button("🔄 Sincronizar MP4", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
-            put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📁 Listar", "/list")) })
+            put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")) })
             put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("⚙️ Configuración", "/config")) })
             put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
         }
