@@ -940,11 +940,7 @@ class TelegramBotService : Service() {
                                     }
                                 }
 
-                                if (tmdbId.isEmpty()) {
-                                    summaryList.append("• ❌ `$oldName`: No identificado en TMDB\n")
-                                    errors++
-                                    continue
-                                }
+                                if (tmdbId.isEmpty()) tmdbId = "0" // Sin TMDB: sube con nombre de hash y título
 
                                 // Calcular metadatos
                                 val metadata = getUploader().calculateMetadata(file.uri, tmdbId, extension)
@@ -1099,11 +1095,7 @@ class TelegramBotService : Service() {
                                     } catch (_: Exception) {}
                                 }
 
-                                if (tmdbId.isEmpty()) {
-                                    summaryList.append("• ❌ `$oldName`: No identificado en TMDB\\n")
-                                    errors++
-                                    continue
-                                }
+                                if (tmdbId.isEmpty()) tmdbId = "0" // Sin TMDB: sube con nombre de hash y título
 
                                 // Calcular metadatos para ambas plataformas
                                 val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, ext)
@@ -1231,14 +1223,14 @@ class TelegramBotService : Service() {
 
                         // 3. Identificar todas las peliculas unicas por TMDB ID
                         val uniqueMovies = mutableMapOf<String, MovieEntry>()
-                        val movieRegexIa = java.util.regex.Pattern.compile("\\[tmdb-(\\d+)]")
-                        val movieRegexHf = java.util.regex.Pattern.compile("tmdb_(\\d+)_")
+                        val movieRegexIa = java.util.regex.Pattern.compile("(?:\\[tmdb-(\\d+)]|tmdb_(\\d+)_|sin_tmdb_([0-9a-f]{8})_)")
+                        val movieRegexHf = java.util.regex.Pattern.compile("(?:tmdb_(\\d+)_|sin_tmdb_([0-9a-f]{8})_)")
 
                         // Procesar archivos de Internet Archive
                         for (file in iaFiles) {
                             val matcher = movieRegexIa.matcher(file)
                             if (matcher.find()) {
-                                val tmdbId = matcher.group(1) ?: ""
+                                val tmdbId = matcher.group(1) ?: matcher.group(2) ?: ("sin_" + (matcher.group(3) ?: ""))
                                 val entry = uniqueMovies.getOrPut(tmdbId) { MovieEntry(tmdbId) }
                                 entry.iaFile = file
                             }
@@ -1249,7 +1241,7 @@ class TelegramBotService : Service() {
                             val filename = file.substringAfterLast("/")
                             val matcher = movieRegexHf.matcher(filename)
                             if (matcher.find()) {
-                                val tmdbId = matcher.group(1) ?: ""
+                                val tmdbId = matcher.group(1) ?: ("sin_" + (matcher.group(2) ?: ""))
                                 val entry = uniqueMovies.getOrPut(tmdbId) { MovieEntry(tmdbId) }
                                 entry.hfPath = file
                             }
@@ -1311,8 +1303,28 @@ class TelegramBotService : Service() {
                                 }
                             }
 
+                            if (tmdbId.startsWith("sin_")) {
+                                val raw = (entry.iaFile ?: entry.hfPath ?: "").substringAfterLast("/").substringBeforeLast(".")
+                                movieTitle = raw.removePrefix("sin_tmdb_").substringAfter("_").replace("-", " ").trim()
+                                    .replaceFirstChar { it.uppercase() }.ifEmpty { "Sin título" }
+                                genreGroup = "Sin TMDB"
+                                overview = "Sin ficha TMDB. Póster: fotograma de Internet Archive."
+                                if (movieTitle.contains("joven genio", ignoreCase = true)) {
+                                    posterUrl = "https://www.razon.com.mx/resizer/v2/GSMW4HL3RRCS5LW2Z6QJVI6GMQ.jpg?auth=2282cd8ab1ff75adc6c48ef0384bcc586a6d1b33c3077903d9d66515920d2d33&smart=true&width=750&height=1000&quality=85"
+                                    overview = "Drama corto de GoodShort. Luis, rechazado por la familia López y acusado de copiar a Julián, lucha por limpiar su nombre y demostrar su talento en una competencia académica clave."
+                                    genreGroup = "Drama corto"
+                                }
+                                val foundPoster = searchPosterUrl(movieTitle)
+                                if (foundPoster.isNotEmpty()) {
+                                    posterUrl = foundPoster
+                                    overview = "Sin ficha TMDB. Póster buscado automáticamente en la web."
+                                } else entry.iaFile?.let { ia ->
+                                    val base = ia.substringBeforeLast(".")
+                                    posterUrl = "https://archive.org/download/$iaItemId/$iaItemId.thumbs/${Uri.encode(base + "_000001.jpg")}"
+                                }
+                            }
                             // 2. Si hay API Key de TMDB, consultamos en vivo para obtener poster, sinopsis, generos, reparto y puntuacion
-                            if (tmdbApiKey.isNotEmpty()) {
+                            if (tmdbApiKey.isNotEmpty() && !tmdbId.startsWith("sin_")) {
                                 try {
                                     val req = Request.Builder()
                                         .url("https://api.themoviedb.org/3/movie/$tmdbId?api_key=$tmdbApiKey&language=es-MX&append_to_response=credits")
@@ -1937,6 +1949,31 @@ class TelegramBotService : Service() {
             override fun onFailure(call: Call, e: IOException) {}
             override fun onResponse(call: Call, response: Response) { response.close() }
         })
+    }
+
+    /** Busca póster en la web para títulos sin TMDB (dramas cortos, etc.). */
+    private fun searchPosterUrl(title: String): String {
+        return try {
+            val q = Uri.encode("\"$title\" poster drama")
+            val req = Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=$q")
+                .header("User-Agent", "Mozilla/5.0 (Android)")
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return ""
+                val html = res.body?.string() ?: return ""
+                val m = Regex("uddg=([^&\"]+)").find(html) ?: return ""
+                val pageUrl = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
+                val pageReq = Request.Builder().url(pageUrl).header("User-Agent", "Mozilla/5.0 (Android)").build()
+                client.newCall(pageReq).execute().use { page ->
+                    if (!page.isSuccessful) return ""
+                    val pageHtml = page.body?.string() ?: return ""
+                    Regex("property=\"og:image\" content=\"([^\"]+)\"").find(pageHtml)?.groupValues?.get(1)
+                        ?: Regex("content=\"([^\"]+)\" property=\"og:image\"").find(pageHtml)?.groupValues?.get(1)
+                        ?: ""
+                }
+            }
+        } catch (e: Exception) { "" }
     }
 
     private fun sendTelegramMessage(chatId: String, text: String, withMenu: Boolean = false) {
