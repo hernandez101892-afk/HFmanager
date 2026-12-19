@@ -110,7 +110,7 @@ class ArchiveUploader(
         } ?: throw IOException("No se pudo abrir el flujo de entrada para el archivo local")
         if (size == 0L) size = calculatedSize
         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-        val newName = MovieNaming.fileName(tmdbId, sha256, extension)
+        val newName = MovieNaming.fileName(tmdbId, sha256, extension, originalName)
 
         return@withContext FileMetadata(originalName, newName, size)
     }
