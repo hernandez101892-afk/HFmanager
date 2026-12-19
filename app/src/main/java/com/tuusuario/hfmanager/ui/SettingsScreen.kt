@@ -1247,9 +1247,8 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                 }
 
                                 if (tmdbId.isEmpty()) {
-                                    consoleLogs.add("❌ '$oldName' omitida: Sin identificación de TMDB.")
-                                    errorCount++
-                                    continue
+                                    tmdbId = "0"
+                                    consoleLogs.add("ℹ️ '$oldName' sin TMDB: sube con nombre de hash y título; póster de fotograma en Archive.")
                                 }
 
                                 // Calcular metadatos nativos para Internet Archive
