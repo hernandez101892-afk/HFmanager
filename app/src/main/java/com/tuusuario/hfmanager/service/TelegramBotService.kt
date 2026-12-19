@@ -383,6 +383,7 @@ class TelegramBotService : Service() {
                     🆕 `/create <tipo> <nombre> [privado: true/false]` - Crea un nuevo repositorio (dataset, model, space) en el Hub.
                     🎯 `/select <tipo> <repo_id>` - Selecciona al instante el repositorio y tipo de sincronización activo en tu celular de forma remota.
                     🗑️ `/delete <archivo>` - Borrar un archivo remoto del Dataset.
+                    🧹 `/cleanup` - Borra duplicados viejos de Archive cuando ya existe la copia tmdb_id_hash idéntica.
                 """.trimIndent()
                 sendTelegramMessage(chatId, helpText, withMenu = true)
                 UploadTracker.addLog("TELEGRAM: Respondiendo ayuda /help")
@@ -1482,6 +1483,41 @@ class TelegramBotService : Service() {
                 }
             }
 
+            "/cleanup" -> {
+                val iaItemId = settings.getTargetRepo()
+                if (iaItemId.isEmpty()) {
+                    sendTelegramMessage(chatId, "⚠️ Falta el ítem de Internet Archive en Ajustes.")
+                    return
+                }
+                serviceScope.launch {
+                    try {
+                        sendTelegramMessage(chatId, "🧹 Revisando duplicados en Internet Archive…")
+                        val files = getArchiveUploader().listArchiveFilesDetailed(iaItemId)
+                            .filter { it.source == "original" && (it.name.endsWith(".mp4", true) || it.name.endsWith(".mkv", true)) }
+                        fun tmdbIdOf(name: String): String? =
+                            Regex("tmdb_(\\d+)_").find(name)?.groupValues?.get(1)
+                                ?: Regex("\\[tmdb-(\\d+)\\]").find(name)?.groupValues?.get(1)
+                                ?: Regex("^movie_(\\d+)").find(name)?.groupValues?.get(1)
+                        var deleted = 0; var kept = 0; var skipped = 0
+                        for ((_, group) in files.groupBy { tmdbIdOf(it.name) }) {
+                            val keeper = group.firstOrNull { it.name.startsWith("tmdb_") } ?: continue
+                            kept++
+                            for (dup in group) {
+                                if (dup.name == keeper.name) continue
+                                // Solo borrar duplicado exacto: mismo tamaño y mismo MD5 que la copia nueva
+                                if (dup.size == keeper.size && dup.md5.isNotEmpty() && dup.md5 == keeper.md5) {
+                                    if (getArchiveUploader().deleteArchiveFile(iaItemId, dup.name)) deleted++ else skipped++
+                                } else skipped++
+                            }
+                        }
+                        sendTelegramMessage(chatId, "🧹 Limpieza lista.\nPelículas con copia nueva: $kept\nDuplicados viejos borrados: $deleted\nSin tocar (distinto tamaño o sin copia nueva): $skipped", withMenu = true)
+                        handleTelegramCommand(chatId, "/m3u")
+                    } catch (e: Exception) {
+                        sendTelegramMessage(chatId, "❌ Error en limpieza: ${e.message}")
+                    }
+                }
+            }
+
             else -> {
                 sendTelegramMessage(chatId, "❓ Comando no reconocido. Usa /help para ver la lista de comandos disponibles.")
             }
@@ -1829,7 +1865,7 @@ class TelegramBotService : Service() {
             put(org.json.JSONArray().apply { put(button("🔄 Sincronizar MP4", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
             put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📁 Listar", "/list")) })
             put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("⚙️ Configuración", "/config")) })
-            put(org.json.JSONArray().apply { put(button("🛑 Cancelar", "/cancel")); put(button("❓ Ayuda", "/help")) })
+            put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
         }
         return JSONObject().put("inline_keyboard", rows)
     }
