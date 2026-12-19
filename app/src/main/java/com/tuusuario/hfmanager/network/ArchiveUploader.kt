@@ -97,6 +97,7 @@ class ArchiveUploader(
             }
         }
 
+        formatWarning(uri)?.let { UploadTracker.addLog("FORMATO $originalName: $it") }
         UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Calculando hash SHA-256 de forma asíncrona..."))
 
         // Mismo hash y mismo nombre que Hugging Face: tmdb_<id>_<hash8>.<ext>
@@ -197,5 +198,85 @@ class ArchiveUploader(
             UploadTracker.addLog("ARCHIVE_LIST_ERROR: ${e.message}")
         }
         return@withContext resultList
+    }
+
+    data class ArchiveFile(val name: String, val size: Long, val md5: String, val source: String)
+
+    suspend fun listArchiveFilesDetailed(itemIdentifier: String): List<ArchiveFile> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<ArchiveFile>()
+        val request = Request.Builder().url("https://archive.org/metadata/$itemIdentifier").build()
+        client.newCall(request).execute().use { response ->
+            if (response.isSuccessful) {
+                val json = JSONObject(response.body?.string() ?: "")
+                json.optJSONArray("files")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val f = arr.getJSONObject(i)
+                        result.add(ArchiveFile(f.optString("name"), f.optString("size").toLongOrNull() ?: 0L, f.optString("md5"), f.optString("source")))
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    suspend fun deleteArchiveFile(itemIdentifier: String, fileName: String): Boolean = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("https://s3.us.archive.org/$itemIdentifier/${Uri.encode(fileName)}")
+            .addHeader("Authorization", "LOW $accessKey:$secretKey")
+            .addHeader("x-archive-cascade-delete", "0")
+            .delete()
+            .build()
+        client.newCall(request).execute().use { it.isSuccessful || it.code == 204 }
+    }
+
+    /** Avisa si el MP4 probablemente no reproducirá en navegador: HEVC o moov al final. */
+    fun formatWarning(uri: Uri): String? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val header = ByteArray(8)
+                var moovBeforeMdat = false
+                var codec = ""
+                var guard = 0
+                while (guard++ < 64) {
+                    if (input.read(header) < 8) break
+                    var boxSize = java.nio.ByteBuffer.wrap(header, 0, 4).int.toLong() and 0xFFFFFFFFL
+                    val type = String(header, 4, 4, Charsets.US_ASCII)
+                    if (boxSize == 1L) {
+                        val large = ByteArray(8); if (input.read(large) < 8) break
+                        boxSize = java.nio.ByteBuffer.wrap(large).long
+                        if (type == "moov") { moovBeforeMdat = true }
+                        break
+                    }
+                    if (boxSize < 8) break
+                    when (type) {
+                        "moov" -> {
+                            moovBeforeMdat = true
+                            val toRead = minOf(boxSize - 8, 4_000_000L).toInt()
+                            val data = ByteArray(toRead)
+                            var off = 0
+                            while (off < toRead) { val r = input.read(data, off, toRead - off); if (r < 0) break; off += r }
+                            val text = String(data, 0, off, Charsets.ISO_8859_1)
+                            codec = when {
+                                text.contains("hvc1") || text.contains("hev1") -> "HEVC"
+                                text.contains("av01") -> "AV1"
+                                text.contains("avc1") -> "H.264"
+                                else -> ""
+                            }
+                            break
+                        }
+                        "mdat" -> break
+                        else -> {
+                            var remaining = boxSize - 8
+                            while (remaining > 0) { val skipped = input.skip(remaining); if (skipped <= 0) break; remaining -= skipped }
+                        }
+                    }
+                }
+                when {
+                    codec == "HEVC" || codec == "AV1" -> "⚠️ Formato $codec: puede no reproducir en navegador hasta que Archive genere la copia .ia.mp4."
+                    !moovBeforeMdat -> "⚠️ Sin faststart (moov al final): puede tardar o no arrancar en streaming hasta que Archive genere la copia .ia.mp4."
+                    else -> null
+                }
+            }
+        } catch (e: Exception) { null }
     }
 }
