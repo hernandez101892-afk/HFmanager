@@ -1232,6 +1232,10 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                     break
                                 }
                                 val oldName = file.name ?: ""
+                                if (file.length() < 200L * 1024 * 1024) {
+                                    consoleLogs.add("⏭️ Omitido '$oldName': ${file.length() / (1024 * 1024)} MB, menos de 200 MB (solo películas).")
+                                    continue
+                                }
                                 consoleLogs.add("🔍 Evaluando archivo local: '$oldName'...")
 
                                 val extension = oldName.substringAfterLast(".", "mp4")
@@ -1316,7 +1320,7 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                 } else {
                     Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("START SYNC ENGINE", fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("🎬 SINCRONIZAR PELÍCULAS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
