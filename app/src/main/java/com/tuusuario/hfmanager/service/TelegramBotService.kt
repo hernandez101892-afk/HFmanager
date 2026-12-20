@@ -1041,14 +1041,17 @@ class TelegramBotService : Service() {
 
             "/sync", "/kdramas" -> {
                 val esKdrama = command == "/kdramas"
-                val folderUriStr = settings.getTargetFolderUri()
+                val folderUriStr = if (command == "/kdramas") settings.getKdramasFolderUri() else settings.getTargetFolderUri()
                 val hfRepoId = settings.getHfBackupRepo()
                 val iaItemId = settings.getTargetRepo()
                 val hfToken = settings.getHfBackupToken()
                 val hfRepoType = "dataset"
 
                 if (folderUriStr.isEmpty() || hfRepoId.isEmpty() || hfToken.isEmpty() || iaItemId.isEmpty()) {
-                    sendTelegramMessage(chatId, "❌ Configura primero tu Dataset, Token, Carpeta e Item de Internet Archive.")
+                    sendTelegramMessage(chatId, if (esKdrama)
+                        "❌ Primero elige tu carpeta de kdramas en la app: Ajustes → Carpeta de kdramas."
+                    else
+                        "❌ Configura primero tu Dataset, Token, Carpeta e Item de Internet Archive.")
                     return
                 }
 
@@ -1062,7 +1065,7 @@ class TelegramBotService : Service() {
                 val minBytes = if (esKdrama) 20L * 1024 * 1024 else minPeliculaBytes
 
                 sendTelegramMessage(chatId, if (esKdrama)
-                    "🎎 Revisando tus kdramas...\nCapítulos mp4/mkv desde 20 MB, sin el filtro de películas. Comparo con Internet Archive y Hugging Face y subo lo que falte."
+                    "🎎 Revisando tu carpeta de kdramas...\nCapítulos mp4/mkv desde 20 MB, sin límite de arriba. Comparo con Internet Archive y Hugging Face y subo lo que falte."
                 else
                     "🎬 Revisando tus películas...\nSolo archivos de 200 MB para arriba. Comparo tu celular con Internet Archive y Hugging Face y subo lo que falte.")
                 UploadTracker.addLog("TELEGRAM: Comando $command recibido.")
@@ -1136,9 +1139,9 @@ class TelegramBotService : Service() {
 
                             val oldName = file.name ?: ""
                             totalChecked++
-                            if (file.length() < minBytes || (esKdrama && file.length() >= minPeliculaBytes)) {
+                            if (file.length() < minBytes) {
                                 omitidosPequenos++
-                                UploadTracker.addLog("OMITIDO '$oldName': ${file.length() / (1024 * 1024)} MB, fuera del rango de ${if (esKdrama) "kdramas (20 a 200 MB)" else "películas (200 MB o más)"}.")
+                                UploadTracker.addLog("OMITIDO '$oldName': ${file.length() / (1024 * 1024)} MB, menos del mínimo de ${minBytes / (1024 * 1024)} MB.")
                                 continue
                             }
 
@@ -1155,8 +1158,9 @@ class TelegramBotService : Service() {
 
                                 // Calcular metadatos para ambas plataformas
                                 val extArchivo = oldName.substringAfterLast(".", ext)
-                                val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo)
-                                val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo)
+                                val prefijo = if (esKdrama) "kdrama-" else ""
+                                val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
+                                val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
 
                                 // Renombrado local fisico si es necesario
                                 val localNewName = hfMetadata.newName.substringAfterLast("/")
@@ -1367,6 +1371,11 @@ class TelegramBotService : Service() {
                                     .replaceFirstChar { it.uppercase() }.ifEmpty { "Sin título" }
                                 genreGroup = "Sin TMDB"
                                 overview = "Sin ficha TMDB. Póster: fotograma de Internet Archive."
+                                if (movieTitle.startsWith("Kdrama ", ignoreCase = true)) {
+                                    movieTitle = movieTitle.removePrefix("Kdrama ").removePrefix("kdrama ").trim()
+                                    genreGroup = "Kdramas"
+                                    overview = "Capítulo de kdrama. Póster: fotograma de Internet Archive."
+                                }
                                 if (movieTitle.contains("joven genio", ignoreCase = true)) {
                                     posterUrl = "https://www.razon.com.mx/resizer/v2/GSMW4HL3RRCS5LW2Z6QJVI6GMQ.jpg?auth=2282cd8ab1ff75adc6c48ef0384bcc586a6d1b33c3077903d9d66515920d2d33&smart=true&width=750&height=1000&quality=85"
                                     overview = "Drama corto de GoodShort. Luis, rechazado por la familia López y acusado de copiar a Julián, lucha por limpiar su nombre y demostrar su talento en una competencia académica clave."
