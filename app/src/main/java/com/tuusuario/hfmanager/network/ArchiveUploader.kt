@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.BufferedSink
 import org.json.JSONObject
 import java.io.IOException
@@ -24,7 +25,12 @@ class ArchiveUploader(
 
     companion object {
         private fun createClient(): OkHttpClient {
-            return SharedHttp.client.newBuilder().addInterceptor(ArchiveRetryInterceptor(maxRetries = 5, baseDelayMillis = 2000)).build()
+            // Archive puede tardar en confirmar un PUT grande ya recibido:
+            // readTimeout amplio para no re-subir gigabytes por impaciencia.
+            return SharedHttp.client.newBuilder()
+                .readTimeout(10, TimeUnit.MINUTES)
+                .addInterceptor(ArchiveRetryInterceptor(maxRetries = 5, baseDelayMillis = 2000))
+                .build()
         }
     }
 
@@ -32,6 +38,58 @@ class ArchiveUploader(
         private val maxRetries: Int = 5,
         private val baseDelayMillis: Long = 2000
     ) : Interceptor {
+
+        /**
+         * Si el PUT ya llegó completo a Archive (mismo nombre y tamaño en
+         * los metadatos), no se re-sube: se da por bueno. Esto pasaba con
+         * películas de >1 GB: Archive recibía todo, la confirmación se
+         * perdía o tardaba, y el reintento subía el archivo otra vez,
+         * quedando en 100% sin pasar a la siguiente.
+         */
+        private fun yaEstaEnArchive(request: Request): Boolean {
+            return try {
+                if (request.method != "PUT") return false
+                val esperado = request.body?.contentLength() ?: return false
+                if (esperado <= 0) return false
+                val segmentos = request.url.pathSegments
+                if (segmentos.size < 2) return false
+                val item = segmentos[0]
+                val archivo = segmentos[1]
+                val clienteSimple = OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("https://archive.org/metadata/$item")
+                    .build()
+                clienteSimple.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return false
+                    val json = JSONObject(resp.body?.string() ?: return false)
+                    val files = json.optJSONArray("files") ?: return false
+                    for (i in 0 until files.length()) {
+                        val f = files.getJSONObject(i)
+                        if (f.optString("name") == archivo &&
+                            f.optString("size").toLongOrNull() == esperado
+                        ) return true
+                    }
+                    false
+                }
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        private fun respuestaVerificada(request: Request): Response {
+            UploadTracker.addLog("ARCHIVE: el archivo ya estaba completo en Archive; no se re-sube y se sigue con la siguiente.")
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK (verificado en Archive)")
+                .body("".toResponseBody(null))
+                .build()
+        }
+
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             var lastException: IOException? = null
@@ -50,8 +108,9 @@ class ArchiveUploader(
                     
                     val code = response.code
                     if (code == 502 || code == 503 || code == 504 || code == 408) {
-                        tryCount++
                         response.close()
+                        if (yaEstaEnArchive(request)) return respuestaVerificada(request)
+                        tryCount++
                         continue
                     }
                     return response
@@ -59,6 +118,7 @@ class ArchiveUploader(
                     if (UploadTracker.isCancelled.value || e.message?.contains("cancelled") == true) {
                         throw IOException("Operation cancelled by user")
                     }
+                    if (yaEstaEnArchive(request)) return respuestaVerificada(request)
                     lastException = e
                     tryCount++
                     UploadTracker.addLog("NETWORK_ALERT: Interrupción de señal detectada (${e.message}). Reintentando...")
@@ -146,6 +206,12 @@ class ArchiveUploader(
                             metadata.originalName, metadata.newName, bytesWritten, metadata.size, pct
                         ))
                         progressListener?.onProgress(bytesWritten, metadata.size)
+                        if (bytesWritten >= metadata.size) {
+                            UploadTracker.updateState(UploadTracker.UploadState.Processing(
+                                metadata.originalName,
+                                "Archivo enviado completo. Esperando confirmación de Archive…"
+                            ))
+                        }
                     }
                 } ?: throw IOException("No se pudo abrir el archivo local")
             }

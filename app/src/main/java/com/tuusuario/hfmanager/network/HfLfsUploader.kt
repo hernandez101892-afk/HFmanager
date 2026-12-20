@@ -26,7 +26,7 @@ class HfLfsUploader(
 
     companion object {
         private fun createClient(): OkHttpClient {
-            return SharedHttp.client.newBuilder().addInterceptor(LfsRetryInterceptor(maxRetries = 5, baseDelayMillis = 2000)).build()
+            return SharedHttp.client.newBuilder().readTimeout(10, TimeUnit.MINUTES).addInterceptor(LfsRetryInterceptor(maxRetries = 5, baseDelayMillis = 2000)).build()
         }
     }
 
