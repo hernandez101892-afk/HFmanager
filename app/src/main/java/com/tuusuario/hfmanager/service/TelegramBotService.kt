@@ -76,6 +76,10 @@ class BotRetryInterceptor(
 
 @SuppressLint("MissingPermission", "NotificationPermission")
 class TelegramBotService : Service() {
+
+    // Carlos solo quiere subir películas: mínimo 200 MB en TODOS los
+    // flujos (/upload, /sync y /repair). Lo demás se omite.
+    private val minPeliculaBytes = 200L * 1024 * 1024
     private fun extractTmdbId(filename: String): String {
         val nameWithoutExt = filename.substringBeforeLast(".")
         val patternUnderscore = TMDB_UNDERSCORE_PATTERN
@@ -941,6 +945,7 @@ class TelegramBotService : Service() {
                         var alreadySynced = 0
                         var repairedCount = 0
                         var errors = 0
+                        var omitidosPequenos = 0
 
                         val summaryList = StringBuilder("📊 *Resultados detallados:*\n")
 
@@ -952,6 +957,11 @@ class TelegramBotService : Service() {
 
                             val oldName = file.name ?: ""
                             totalChecked++
+                            if (file.length() < minPeliculaBytes) {
+                                omitidosPequenos++
+                                UploadTracker.addLog("OMITIDO '$oldName': ${file.length() / (1024 * 1024)} MB, menos de 200 MB (solo películas).")
+                                continue
+                            }
 
                             try {
                                 val extension = oldName.substringAfterLast(".", "mp4")
@@ -1012,6 +1022,7 @@ class TelegramBotService : Service() {
                             • Total de archivos locales: $totalChecked
                             • Sincronizados previamente: $alreadySynced
                             • Reparados (Commit enviado en 2s): $repairedCount
+                            • Omitidos por menos de 200 MB: $omitidosPequenos
                             • Errores o no identificados: $errors
                             
                             ${if (errors > 0 || repairedCount > 0) summaryList.toString() else "_¡Tus películas están perfectamente sincronizadas e indexadas en Hugging Face! ✓_"}
@@ -1103,6 +1114,7 @@ class TelegramBotService : Service() {
                         var uploadedToHf = 0
                         var skippedCount = 0
                         var errors = 0
+                        var omitidosPequenos = 0
                         val summaryList = StringBuilder("📊 *Resultados detallados de Sincronizacion:*\\n")
 
                         for (file in localFiles) {
@@ -1113,6 +1125,11 @@ class TelegramBotService : Service() {
 
                             val oldName = file.name ?: ""
                             totalChecked++
+                            if (file.length() < minPeliculaBytes) {
+                                omitidosPequenos++
+                                UploadTracker.addLog("OMITIDO '$oldName': ${file.length() / (1024 * 1024)} MB, menos de 200 MB (solo películas).")
+                                continue
+                            }
 
                             try {
                                 var tmdbId = extractTmdbId(oldName)
@@ -1182,6 +1199,7 @@ class TelegramBotService : Service() {
                             • Subidos a Internet Archive: $uploadedToIa
                             • Respaldados en Hugging Face: $uploadedToHf
                             • Ya estaban en las dos nubes: $skippedCount
+                            • Omitidos por menos de 200 MB: $omitidosPequenos
                             • Errores: $errors
                             
                             ${if (errors > 0 || uploadedToIa > 0 || uploadedToHf > 0) summaryList.toString() else "_No faltaba nada: todo ya estaba en Internet Archive y Hugging Face._"}
@@ -1724,7 +1742,7 @@ class TelegramBotService : Service() {
         }
 
         val fileSize = targetFile.length()
-        val minSize = 200L * 1024 * 1024 // 200 MB de seguridad para móviles
+        val minSize = minPeliculaBytes // solo películas, igual que /sync y /repair
         if (fileSize < minSize) {
             val sizeMb = fileSize / (1024 * 1024)
             sendTelegramMessage(
@@ -1957,7 +1975,7 @@ class TelegramBotService : Service() {
             put("text", text); put("callback_data", data)
         }
         val rows = org.json.JSONArray().apply {
-            put(org.json.JSONArray().apply { put(button("🔄 Sincronizar MP4", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
+            put(org.json.JSONArray().apply { put(button("🎬 Sincronizar películas", "/sync mp4")); put(button("🔧 Reparar", "/repair")) })
             put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")) })
             put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("💾 Respaldo", "/backup")) })
             put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
