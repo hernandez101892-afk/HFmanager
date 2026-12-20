@@ -4,4 +4,9 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
-# ML Kit Translate trae sus propias reglas de consumidor; nada extra aquí.
+# ML Kit Translate: en la 2.0 con R8 tronaba con NPE interno ofuscado
+# ('ti0 al.c' null en com.google.mlkit.nl.translate.internal...).
+# La 2.1 compila sin minify; estas reglas quedan por si se reactiva.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod

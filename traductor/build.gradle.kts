@@ -12,8 +12,8 @@ android {
         applicationId = "com.tuusuario.traductorlive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.0"
+        versionCode = 4
+        versionName = "2.1"
 
         // Redmi y casi todo Android actual es arm64; v7a por si acaso.
         ndk {
@@ -41,8 +41,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false  // R8 rompio ML Kit en 2.0 (NPE interno); sin ofuscar
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
