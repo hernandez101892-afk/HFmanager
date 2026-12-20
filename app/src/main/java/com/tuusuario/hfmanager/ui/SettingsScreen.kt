@@ -213,6 +213,7 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
     var targetRepoType by remember { mutableStateOf(settings.getTargetRepoType()) }
     var folderUriStr by remember { mutableStateOf(settings.getTargetFolderUri()) }
     var kdramasFolderUriStr by remember { mutableStateOf(settings.getKdramasFolderUri()) }
+    var seriesFolderUriStr by remember { mutableStateOf(settings.getSeriesFolderUri()) }
     var hfBackupToken by remember { mutableStateOf(settings.getHfBackupToken()) }
     var hfBackupRepo by remember { mutableStateOf(settings.getHfBackupRepo()) }
 
@@ -237,6 +238,17 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
             context.contentResolver.takePersistableUriPermission(it, takeFlags)
             kdramasFolderUriStr = it.toString()
             settings.saveKdramasFolderUri(kdramasFolderUriStr)
+        }
+    }
+
+    val seriesFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(it, takeFlags)
+            seriesFolderUriStr = it.toString()
+            settings.saveSeriesFolderUri(seriesFolderUriStr)
         }
     }
 
@@ -520,6 +532,52 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Capítulos mp4/mkv desde 20 MB, sin filtro de películas. Se sincroniza con el botón 🎎 en Telegram.",
+                        color = CyberTextLight.copy(alpha = 0.7f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        TechSectionHeader(title = "CARPETA DE SERIES 📺")
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { seriesFolderLauncher.launch(null) }
+                .border(
+                    width = 1.dp,
+                    color = if (seriesFolderUriStr.isNotEmpty()) CyberNeonCyan.copy(alpha = 0.5f) else CyberNeonPurple.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp)
+                ),
+            colors = CardDefaults.cardColors(containerColor = CyberPanel)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = if (seriesFolderUriStr.isNotEmpty()) CyberNeonCyan else CyberNeonPurple,
+                    modifier = Modifier.size(32.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (seriesFolderUriStr.isNotEmpty()) "SERIES LINKED ✓" else "ELEGIR CARPETA DE SERIES",
+                        color = if (seriesFolderUriStr.isNotEmpty()) CyberNeonCyan else CyberNeonPurple,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Capítulos mp4/mkv desde 20 MB, sin filtro de películas. Se sincroniza con el botón 📺 Series en Telegram.",
                         color = CyberTextLight.copy(alpha = 0.7f),
                         fontSize = 12.sp
                     )
