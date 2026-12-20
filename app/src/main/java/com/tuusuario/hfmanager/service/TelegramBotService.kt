@@ -1371,6 +1371,8 @@ class TelegramBotService : Service() {
                         // Entradas con clave de orden: películas, series y
                         // kdramas agrupados por serie y capítulo en orden.
                         val entradasM3u = mutableListOf<Pair<String, String>>()
+                        // Caché TMDB TV por nombre de serie/kdrama/anime
+                        val tvCache = mutableMapOf<String, Triple<Int, String, String>>()
 
                         for ((tmdbId, entry) in uniqueMovies) {
                             var movieTitle = "Pelicula $tmdbId"
@@ -1414,12 +1416,64 @@ class TelegramBotService : Service() {
                                     genreGroup = "Kdramas"
                                     overview = "Capítulo de kdrama. Póster: fotograma de Internet Archive."
                                 }
+                                // Series, kdramas y anime: ficha y lista de
+                                // capítulos desde TMDB TV (gratis, misma llave).
+                                if ((genreGroup == "Series" || genreGroup == "Kdramas") && tmdbApiKey.isNotEmpty()) {
+                                    try {
+                                        val mEp = Regex("(?i)^(.*?)\\sT(\\d{1,2})\\sE(\\d{1,3})$").find(movieTitle)
+                                        val nombreSerie = (mEp?.groupValues?.get(1) ?: movieTitle).trim()
+                                        val tempEp = mEp?.groupValues?.get(2)?.toIntOrNull() ?: 1
+                                        val numEp = mEp?.groupValues?.get(3)?.toIntOrNull() ?: 0
+                                        var ficha = tvCache[nombreSerie.lowercase()]
+                                        if (ficha == null) {
+                                            val reqTv = Request.Builder()
+                                                .url("https://api.themoviedb.org/3/search/tv?api_key=$tmdbApiKey&query=${Uri.encode(nombreSerie)}&language=es-MX&include_adult=true")
+                                                .build()
+                                            client.newCall(reqTv).execute().use { rTv ->
+                                                if (rTv.isSuccessful) {
+                                                    val arr = JSONObject(rTv.body?.string() ?: "{}").optJSONArray("results")
+                                                    if (arr != null && arr.length() > 0) {
+                                                        val primero = arr.getJSONObject(0)
+                                                        val posterPath = primero.optString("poster_path", "")
+                                                        ficha = Triple(
+                                                            primero.optInt("id", 0),
+                                                            if (posterPath.isNotEmpty()) "https://image.tmdb.org/t/p/w500$posterPath" else "",
+                                                            primero.optString("overview", "")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            tvCache[nombreSerie.lowercase()] = ficha ?: Triple(0, "", "")
+                                        }
+                                        val (tvId, tvPoster, tvOverview) = ficha ?: Triple(0, "", "")
+                                        if (tvPoster.isNotEmpty()) posterUrl = tvPoster
+                                        if (tvOverview.isNotEmpty()) overview = tvOverview
+                                        if (tvId > 0 && numEp > 0) {
+                                            val reqEp = Request.Builder()
+                                                .url("https://api.themoviedb.org/3/tv/$tvId/season/$tempEp/episode/$numEp?api_key=$tmdbApiKey&language=es-MX")
+                                                .build()
+                                            client.newCall(reqEp).execute().use { rEp ->
+                                                if (rEp.isSuccessful) {
+                                                    val epJson = JSONObject(rEp.body?.string() ?: "{}")
+                                                    val epNombre = epJson.optString("name", "")
+                                                    val epSinopsis = epJson.optString("overview", "")
+                                                    if (epNombre.isNotEmpty()) {
+                                                        movieTitle = "$nombreSerie T%02d E%02d · $epNombre".format(tempEp, numEp)
+                                                    }
+                                                    if (epSinopsis.isNotEmpty()) overview = epSinopsis
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        UploadTracker.addLog("PROCESS_WARN: TMDB TV '$movieTitle': ${e.message}")
+                                    }
+                                }
                                 if (movieTitle.contains("joven genio", ignoreCase = true)) {
                                     posterUrl = "https://www.razon.com.mx/resizer/v2/GSMW4HL3RRCS5LW2Z6QJVI6GMQ.jpg?auth=2282cd8ab1ff75adc6c48ef0384bcc586a6d1b33c3077903d9d66515920d2d33&smart=true&width=750&height=1000&quality=85"
                                     overview = "Drama corto de GoodShort. Luis, rechazado por la familia López y acusado de copiar a Julián, lucha por limpiar su nombre y demostrar su talento en una competencia académica clave."
                                     genreGroup = "Drama corto"
                                 }
-                                val foundPoster = searchPosterUrl(movieTitle)
+                                val foundPoster = if (posterUrl.isEmpty()) searchPosterUrl(movieTitle) else ""
                                 if (foundPoster.isNotEmpty()) {
                                     posterUrl = foundPoster
                                     overview = "Sin ficha TMDB. Póster buscado automáticamente en la web."
@@ -1685,6 +1739,77 @@ class TelegramBotService : Service() {
                         sendTelegramMessage(chatId, "📚 Catálogo\nInternet Archive (copia nueva): $ia películas\nReproductor: abre tu espacio Reproductor tipo Netflix en Muse.", withMenu = true)
                     } catch (e: Exception) {
                         sendTelegramMessage(chatId, "❌ Error de catálogo: ${e.message}")
+                    }
+                }
+            }
+
+            "/capitulos" -> {
+                // Lista de capítulos desde TMDB TV (gratis, misma llave):
+                // /capitulos <nombre> [temporada]
+                val resto = args.drop(1)
+                val temporada = resto.lastOrNull()?.toIntOrNull()
+                val nombre = (if (temporada != null) resto.dropLast(1) else resto).joinToString(" ")
+                if (nombre.isEmpty()) {
+                    sendTelegramMessage(chatId, "Uso: `/capitulos <nombre de la serie> [temporada]`\nEj: `/capitulos El juego del calamar 1`")
+                    return
+                }
+                val apiKey = settings.getTmdbKey()
+                if (apiKey.isEmpty()) {
+                    sendTelegramMessage(chatId, "❌ Falta tu llave TMDB en Ajustes.")
+                    return
+                }
+                serviceScope.launch {
+                    try {
+                        var tvId = 0
+                        var tvNombre = nombre
+                        var temporadas = 1
+                        val reqTv = Request.Builder()
+                            .url("https://api.themoviedb.org/3/search/tv?api_key=$apiKey&query=${Uri.encode(nombre)}&language=es-MX&include_adult=true")
+                            .build()
+                        client.newCall(reqTv).execute().use { r ->
+                            if (r.isSuccessful) {
+                                val arr = JSONObject(r.body?.string() ?: "{}").optJSONArray("results")
+                                if (arr != null && arr.length() > 0) {
+                                    tvId = arr.getJSONObject(0).optInt("id", 0)
+                                    tvNombre = arr.getJSONObject(0).optString("name", nombre)
+                                }
+                            }
+                        }
+                        if (tvId == 0) {
+                            sendTelegramMessage(chatId, "❌ No encontré «$nombre» en TMDB (series/kdramas/anime).")
+                            return@launch
+                        }
+                        val reqInfo = Request.Builder()
+                            .url("https://api.themoviedb.org/3/tv/$tvId?api_key=$apiKey&language=es-MX")
+                            .build()
+                        client.newCall(reqInfo).execute().use { r ->
+                            if (r.isSuccessful) {
+                                temporadas = JSONObject(r.body?.string() ?: "{}").optInt("number_of_seasons", 1)
+                            }
+                        }
+                        val temp = (temporada ?: 1).coerceIn(1, temporadas.coerceAtLeast(1))
+                        val lineas = StringBuilder("📺 *$tvNombre* · Temporada $temp de $temporadas\n")
+                        val reqEp = Request.Builder()
+                            .url("https://api.themoviedb.org/3/tv/$tvId/season/$temp?api_key=$apiKey&language=es-MX")
+                            .build()
+                        client.newCall(reqEp).execute().use { r ->
+                            if (r.isSuccessful) {
+                                val eps = JSONObject(r.body?.string() ?: "{}").optJSONArray("episodes")
+                                if (eps != null) {
+                                    for (i in 0 until eps.length()) {
+                                        val ep = eps.getJSONObject(i)
+                                        lineas.append("E%02d · %s (%s)\n".format(
+                                            ep.optInt("episode_number", i + 1),
+                                            ep.optString("name", "Sin título"),
+                                            ep.optString("air_date", "")
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        sendTelegramMessage(chatId, lineas.toString().take(3900), withMenu = true)
+                    } catch (e: Exception) {
+                        sendTelegramMessage(chatId, "❌ Error consultando capítulos: ${e.message}")
                     }
                 }
             }
