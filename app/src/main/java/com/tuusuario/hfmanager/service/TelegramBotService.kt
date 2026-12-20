@@ -759,8 +759,12 @@ class TelegramBotService : Service() {
                                     return
                                 }
 
-                                val sha256 = lfs.getString("sha256")
-                                val size = lfs.getLong("size")
+                                val sha256 = lfs.optString("oid").ifEmpty { lfs.optString("sha256") }
+                                val size = lfs.optLong("size", foundFile.optLong("size"))
+                                if (sha256.isEmpty() || size == 0L) {
+                                    sendTelegramMessage(chatId, "❌ Hugging Face no devolvió el hash/tamaño de `$pathInRepo`; no renombré nada.")
+                                    return
+                                }
                                 val newPath = pathInRepo.replace("tmdb_${idIncorrecto}_", "tmdb_${idCorrecto}_")
 
                                 sendTelegramMessage(chatId, "🔄 Encontré película: `$pathInRepo`.\n" +
@@ -833,6 +837,26 @@ class TelegramBotService : Service() {
                                                         }
                                                     }
                                                 }
+                                            }
+                                            // 4. Corregir también Internet Archive y regenerar listas
+                                            serviceScope.launch {
+                                                try {
+                                                    val iaItem = settings.getTargetRepo()
+                                                    if (iaItem.isNotEmpty()) {
+                                                        val iaFiles = getArchiveUploader().listArchiveFilesDetailed(iaItem)
+                                                            .filter { it.name.contains("tmdb_${idIncorrecto}_") && !it.name.endsWith(".ia.mp4") }
+                                                        for (f in iaFiles) {
+                                                            val newName = f.name.replace("tmdb_${idIncorrecto}_", "tmdb_${idCorrecto}_")
+                                                            if (getArchiveUploader().copyArchiveFile(iaItem, f.name, newName)) {
+                                                                getArchiveUploader().deleteArchiveFile(iaItem, f.name)
+                                                                sendTelegramMessage(chatId, "✅ Internet Archive corregido: `$newName`")
+                                                            }
+                                                        }
+                                                    }
+                                                } catch (e: Exception) {
+                                                    sendTelegramMessage(chatId, "⚠️ Archive no se pudo corregir: ${e.message}")
+                                                }
+                                                handleTelegramCommand(chatId, "/m3u")
                                             }
                                         } else {
                                             sendTelegramMessage(chatId, "❌ Error al confirmar renombrado (${response.code}): ${response.body?.string()}")
