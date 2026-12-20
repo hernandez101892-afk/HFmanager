@@ -11,13 +11,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -30,7 +28,7 @@ import android.widget.Toast
  */
 class MainActivity : Activity() {
 
-    private lateinit var tokenField: EditText
+    private lateinit var estadoModelo: TextView
     private lateinit var idiomaSpinner: Spinner
     private val idiomas = listOf("auto" to "Automático", "zh" to "Mandarín", "en" to "Inglés")
 
@@ -80,7 +78,7 @@ class MainActivity : Activity() {
 
         // Chip de estado.
         root.addView(TextView(this).apply {
-            text = "● Asistente IA listo"
+            text = "● Whisper en tu celular · sin cuotas"
             textSize = 14f
             setTextColor(cian)
             gravity = Gravity.CENTER
@@ -89,7 +87,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "Subtítulos en español sobre TikTok LIVE. La mascota flota como burbuja de chat: arrástrala por la pantalla y toca para pausar o cerrar. Traduce tu Space gratis de Hugging Face, sin pagar."
+            text = "Subtítulos en español sobre TikTok LIVE. Whisper vive en tu celular: gratis, sin cuotas y sin internet después de la primera descarga. La mascota flota como burbuja de chat: arrástrala y toca para pausar o cerrar. Quita la música y escucha solo las palabras."
             textSize = 15f
             setTextColor(Color.parseColor("#C7C9E8"))
             gravity = Gravity.CENTER
@@ -145,24 +143,24 @@ class MainActivity : Activity() {
             }
         })
 
-        root.addView(TextView(this).apply {
-            text = "Token de Hugging Face (opcional)"
-            setTextColor(cian)
+        estadoModelo = TextView(this).apply {
             textSize = 14f
-        })
-        tokenField = EditText(this).apply {
-            hint = "hf_... (solo si tu Space deja de ser público)"
-            setHintTextColor(Color.parseColor("#8B8FC7"))
-            setTextColor(Color.WHITE)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(Prefs.token(this@MainActivity))
-            background = degradado(intArrayOf(tarjeta, tarjeta), dp(14).toFloat(), morado)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, dp(16)) }
+            setTextColor(cian)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
         }
-        root.addView(tokenField)
+        root.addView(estadoModelo)
+        refrescarEstadoModelo()
+
+        root.addView(Button(this).apply {
+            text = "Descargar Whisper en el celular (57 MB, una vez)"
+            setTextColor(Color.WHITE)
+            background = degradado(intArrayOf(morado, Color.parseColor("#2563EB")), dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { setMargins(0, 0, 0, dp(16)) }
+            setOnClickListener { descargarModelos() }
+        })
 
         root.addView(TextView(this).apply {
             text = "Al activar te pedirá: 1) mostrar sobre otras apps y 2) capturar el audio (Android lo llama «compartir pantalla», pero solo se usa el audio). Después abre TikTok y entra al LIVE. El subtítulo tarda unos segundos."
@@ -177,9 +175,39 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun refrescarEstadoModelo() {
+        estadoModelo.text = if (WhisperEngine.modeloDescargado(this)) {
+            "✓ Whisper ya está en tu celular. Sin cuotas."
+        } else {
+            "Whisper aún no está en tu celular: descárgalo una vez (57 MB + 30 MB de español)."
+        }
+    }
+
+    private fun descargarModelos() {
+        estadoModelo.text = "Descargando Whisper… 0%"
+        Thread {
+            try {
+                WhisperEngine.cargar(this) { porcentaje ->
+                    runOnUiThread { estadoModelo.text = "Descargando Whisper… $porcentaje%" }
+                }
+                runOnUiThread { estadoModelo.text = "Descargando español (ML Kit)…" }
+                val espanolOk = TraductorEs.asegurarModelo()
+                runOnUiThread {
+                    estadoModelo.text = if (espanolOk) {
+                        "✓ Whisper y español listos en tu celular. Sin cuotas."
+                    } else {
+                        "✓ Whisper listo. El español se reintentará al traducir."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    estadoModelo.text = "⚠ ${e.message?.take(120)}"
+                }
+            }
+        }.start()
+    }
+
     private fun activar() {
-        // Token opcional: el Space público no lo necesita.
-        Prefs.saveToken(this, tokenField.text.toString())
         Prefs.saveIdioma(this, idiomas[idiomaSpinner.selectedItemPosition].first)
 
         if (Build.VERSION.SDK_INT >= 33 &&

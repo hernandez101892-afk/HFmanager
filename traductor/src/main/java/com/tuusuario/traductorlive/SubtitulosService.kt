@@ -27,8 +27,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
@@ -56,6 +54,7 @@ class SubtitulosService : Service() {
     private var botonPausa: Button? = null
     private var windowManager: WindowManager? = null
     @Volatile private var ultimoSubtitulo: String = "…"
+    private var chunksEnSilencio = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -75,7 +74,7 @@ class SubtitulosService : Service() {
         crearCanal()
         val notif = Notification.Builder(this, "traductor")
             .setContentTitle("Traductor LIVE")
-            .setContentText("Escuchando y traduciendo a español…")
+            .setContentText("Whisper en tu celular, sin cuotas")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -92,7 +91,7 @@ class SubtitulosService : Service() {
             }
         }, main)
 
-        mostrarOverlay("Escuchando… abre el LIVE en TikTok")
+        mostrarOverlay("Escuchando… abre el LIVE en TikTok", "Whisper en tu celular")
         if (corriendo.compareAndSet(false, true)) {
             thread(name = "captura-audio") { capturar() }
         }
@@ -330,19 +329,52 @@ class SubtitulosService : Service() {
 
     private fun procesar(pcm: ByteArray) {
         if (pausado.get()) return
-        // Silencio: no gastar peticiones.
-        if (rms(pcm) < 300.0) return
-        try {
-            mostrarOverlay(ultimoSubtitulo, "Traduciendo…")
-            val cliente = HfClient(Prefs.spaceUrl(this), Prefs.token(this))
-            val traduccion = cliente.traducirAudio(wav(pcm), Prefs.idioma(this))
-            if (traduccion.isNotBlank()) {
-                mostrarOverlay(traduccion, "Escuchando…")
-            } else {
-                mostrarOverlay(ultimoSubtitulo, "Escuchando…")
+        // Diagnóstico de silencio: si TikTok bloquea la captura o el volumen
+        // está en cero, la burbuja lo dice en vez de quedarse muda.
+        if (rms(pcm) < 300.0) {
+            chunksEnSilencio++
+            if (chunksEnSilencio >= 3) {
+                mostrarOverlay(
+                    ultimoSubtitulo,
+                    "No se escucha audio: sube el volumen o TikTok bloquea la captura"
+                )
             }
+            return
+        }
+        chunksEnSilencio = 0
+        try {
+            // Primera vez: baja Whisper (57 MB) y el modelo de español,
+            // con el avance en la burbuja. Después todo es sin internet.
+            if (!WhisperEngine.modeloDescargado(this)) {
+                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… 0%")
+            }
+            WhisperEngine.cargar(this) { porcentaje ->
+                mostrarOverlay(
+                    ultimoSubtitulo,
+                    "Descargando Whisper a tu celular… $porcentaje%"
+                )
+            }
+            mostrarOverlay(ultimoSubtitulo, "Traduciendo en tu celular…")
+            // PCM16 -> float, puerta anti-música y Whisper -> inglés.
+            val audio = FloatArray(pcm.size / 2)
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val muestra = (pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)
+                val firmado = if (muestra > 32767) muestra - 65536 else muestra
+                audio[i / 2] = firmado / 32768f
+                i += 2
+            }
+            val voz = PuertaEspectral.quitarMusica(audio)
+            val textoEn = WhisperEngine.traducirAingles(this, voz, Prefs.idioma(this))
+            if (textoEn.isBlank()) {
+                mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
+                return
+            }
+            // Inglés -> español en el celular; si ML Kit falla, inglés tal cual.
+            val traduccion = TraductorEs.aEspanol(textoEn)
+            mostrarOverlay(traduccion, "Escuchando…")
         } catch (e: Exception) {
-            mostrarOverlay("⚠ ${e.message?.take(80)}", "Escuchando…")
+            mostrarOverlay("⚠ ${e.message?.take(100)}", "Escuchando…")
         }
     }
 
@@ -358,28 +390,6 @@ class SubtitulosService : Service() {
             i += 2
         }
         return if (n == 0) 0.0 else sqrt(suma / n)
-    }
-
-    /** WAV PCM16 mono 16 kHz en memoria. */
-    private fun wav(pcm: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
-        header.putInt(36 + pcm.size)
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
-        header.putInt(16)                 // tamaño subchunk fmt
-        header.putShort(1)                // PCM
-        header.putShort(1)                // canales
-        header.putInt(SAMPLE_RATE)
-        header.putInt(SAMPLE_RATE * 2)    // byte rate
-        header.putShort(2)                // block align
-        header.putShort(16)               // bits por muestra
-        header.put("data".toByteArray())
-        header.putInt(pcm.size)
-        out.write(header.array())
-        out.write(pcm)
-        return out.toByteArray()
     }
 
     private fun detener() {
