@@ -128,6 +128,10 @@ class SettingsManager(context: Context) {
     fun saveKdramasFolderUri(uriString: String) = prefs.edit { putString("KDRAMAS_FOLDER_URI", uriString) }
     fun getKdramasFolderUri(): String = prefs.getString("KDRAMAS_FOLDER_URI", "") ?: ""
 
+    // Carpeta aparte de series (capítulos), sin filtro de películas
+    fun saveSeriesFolderUri(uriString: String) = prefs.edit { putString("SERIES_FOLDER_URI", uriString) }
+    fun getSeriesFolderUri(): String = prefs.getString("SERIES_FOLDER_URI", "") ?: ""
+
     // --- HUGGING FACE BACKUP STREAM ---
     fun saveHfBackupToken(token: String) = prefs.edit { putString("HF_BACKUP_TOKEN", cleanValue(token)) }
     fun getHfBackupToken(): String = cleanValue(prefs.getString("HF_BACKUP_TOKEN", "") ?: "")
