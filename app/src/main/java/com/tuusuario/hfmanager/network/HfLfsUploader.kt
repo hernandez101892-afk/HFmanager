@@ -81,7 +81,8 @@ class HfLfsUploader(
         val originalName: String,
         val newName: String,
         val size: Long,
-        val sha256: String
+        val sha256: String,
+        val uploadUri: Uri? = null
     )
 
     interface ProgressListener {
@@ -105,6 +106,7 @@ class HfLfsUploader(
             }
         }
 
+        val uploadUri = Faststart.prepare(context, uri, originalName)
         UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Calculando hash SHA-256 de forma asíncrona..."))
 
         val digest = MessageDigest.getInstance("SHA-256")
@@ -112,7 +114,7 @@ class HfLfsUploader(
         var bytesRead: Int
         var calculatedSize: Long = 0
 
-        resolver.openInputStream(uri)?.use { inputStream ->
+        resolver.openInputStream(uploadUri)?.use { inputStream ->
             while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                 if (UploadTracker.isCancelled.value) {
                     throw IOException("Operation cancelled by user")
@@ -130,7 +132,7 @@ class HfLfsUploader(
         val newName = MovieNaming.hfPath(tmdbId, sha256, extension, originalName)
 
         UploadTracker.addLog("PROCESS: Ruta y nombre de destino: $newName")
-        return@withContext FileMetadata(originalName, newName, size, sha256)
+        return@withContext FileMetadata(originalName, newName, calculatedSize, sha256, uploadUri)
     }
 
     /**
@@ -215,7 +217,7 @@ class HfLfsUploader(
                     override fun contentLength(): Long = metadata.size
 
                     override fun writeTo(sink: BufferedSink) {
-                        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        context.contentResolver.openInputStream(metadata.uploadUri ?: uri)?.use { inputStream ->
                             val buffer = ByteArray(128 * 1024)
                             var bytesWritten: Long = 0
                             var read: Int

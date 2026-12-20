@@ -70,7 +70,8 @@ class ArchiveUploader(
     data class FileMetadata(
         val originalName: String,
         val newName: String,
-        val size: Long
+        val size: Long,
+        val uploadUri: Uri? = null
     )
 
     interface ProgressListener {
@@ -91,7 +92,8 @@ class ArchiveUploader(
             }
         }
 
-        formatWarning(uri)?.let { UploadTracker.addLog("FORMATO $originalName: $it") }
+        val uploadUri = Faststart.prepare(context, uri, originalName)
+        formatWarning(uploadUri)?.let { UploadTracker.addLog("FORMATO $originalName: $it") }
         UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Calculando hash SHA-256 de forma asíncrona..."))
 
         // Mismo hash y mismo nombre que Hugging Face: tmdb_<id>_<hash8>.<ext>
@@ -99,7 +101,7 @@ class ArchiveUploader(
         val buffer = ByteArray(128 * 1024)
         var bytesRead: Int
         var calculatedSize: Long = 0
-        resolver.openInputStream(uri)?.use { inputStream ->
+        resolver.openInputStream(uploadUri)?.use { inputStream ->
             while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                 if (UploadTracker.isCancelled.value) {
                     throw IOException("Operation cancelled by user")
@@ -112,7 +114,7 @@ class ArchiveUploader(
         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
         val newName = MovieNaming.fileName(tmdbId, sha256, extension, originalName)
 
-        return@withContext FileMetadata(originalName, newName, size)
+        return@withContext FileMetadata(originalName, newName, calculatedSize, uploadUri)
     }
 
     suspend fun uploadFile(
@@ -128,7 +130,7 @@ class ArchiveUploader(
             override fun contentLength(): Long = metadata.size
 
             override fun writeTo(sink: BufferedSink) {
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                context.contentResolver.openInputStream(metadata.uploadUri ?: uri)?.use { inputStream ->
                     val buffer = ByteArray(128 * 1024)
                     var bytesWritten: Long = 0
                     var read: Int
