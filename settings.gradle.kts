@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "HFManager"
 include(":app")
+       include(":traductor")

@@ -24,12 +24,16 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: hfmanager
           KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          GRADLE_OPTS: "-Xmx6g -XX:MaxMetaspaceSize=1g"
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" --no-daemon
-      - name: Subir APK
+          ./gradlew :app:assembleRelease :traductor:assembleRelease
+      - name: Subir APK HFManager
         uses: actions/upload-artifact@v4
         with:
           name: HFManager-release
           path: app/build/outputs/apk/release/*.apk
+      - name: Subir APK Traductor LIVE
+        uses: actions/upload-artifact@v4
+        with:
+          name: TraductorLIVE-release
+          path: traductor/build/outputs/apk/release/*.apk
