@@ -1165,8 +1165,32 @@ class TelegramBotService : Service() {
                                 // Calcular metadatos para ambas plataformas
                                 val extArchivo = oldName.substringAfterLast(".", ext)
                                 val prefijo = when { esKdrama -> "kdrama-"; esSerie -> "serie-"; else -> "" }
-                                val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
-                                val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
+                                // Renombramiento automático de capítulos:
+                                // "Serie capitulo 5.mp4" -> sin_tmdb_hash_kdrama-Serie-T01-E05.mp4
+                                var tituloCapitulo = ""
+                                if (esCapitulo) {
+                                    val base = oldName.substringBeforeLast(".")
+                                    val patrones = listOf(
+                                        Regex("(?i)^(.*?)\\bS(\\d{1,2})\\s*E(\\d{1,3})\\b.*$"),
+                                        Regex("(?i)^(.*?)\\bT(\\d{1,2})\\s*C(\\d{1,3})\\b.*$"),
+                                        Regex("(?i)^(.*?)\\b(?:cap[ií]tulo|episodio|cap|ep)\\.?\\s*(\\d{1,3})\\b.*$"),
+                                        Regex("(?i)^(.*?)\\s(\\d{1,3})$")
+                                    )
+                                    for ((idx, patron) in patrones.withIndex()) {
+                                        val m = patron.find(base) ?: continue
+                                        val serieNombre = m.groupValues[1].trim().trim('-', ' ')
+                                        if (serieNombre.isEmpty()) break
+                                        val temporada = if (idx < 2) m.groupValues[2].toIntOrNull() ?: 1 else 1
+                                        val capitulo = (if (idx < 2) m.groupValues[3] else m.groupValues[2]).toIntOrNull() ?: 0
+                                        if (capitulo > 0) {
+                                            tituloCapitulo = prefijo + serieNombre +
+                                                " T%02d E%02d".format(temporada, capitulo)
+                                        }
+                                        break
+                                    }
+                                }
+                                val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo, tituloCapitulo)
+                                val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo, tituloCapitulo)
 
                                 // Renombrado local fisico si es necesario
                                 val localNewName = hfMetadata.newName.substringAfterLast("/")
@@ -1344,6 +1368,9 @@ class TelegramBotService : Service() {
                         // 4. Consultar TMDB para cada pelicula unica y armar el M3U
                         val m3uContent = StringBuilder("#EXTM3U\n")
                         var resolvedCount = 0
+                        // Entradas con clave de orden: películas, series y
+                        // kdramas agrupados por serie y capítulo en orden.
+                        val entradasM3u = mutableListOf<Pair<String, String>>()
 
                         for ((tmdbId, entry) in uniqueMovies) {
                             var movieTitle = "Pelicula $tmdbId"
@@ -1479,6 +1506,40 @@ class TelegramBotService : Service() {
                                 }
                             }
 
+                            // Capítulos/episodios: detectar S01E05, T1 C5,
+                            // Capítulo 5, Episodio 5 o número al final, para
+                            // agrupar por serie y ordenar por temporada/capítulo.
+                            var claveOrden = "1-" + movieTitle.lowercase()
+                            if (genreGroup == "Series" || genreGroup == "Kdramas") {
+                                val patrones = listOf(
+                                    Regex("(?i)^(.*?)\\bS(\\d{1,2})\\s*E(\\d{1,3})\\b.*$"),
+                                    Regex("(?i)^(.*?)\\bT(\\d{1,2})\\s*C(\\d{1,3})\\b.*$"),
+                                    Regex("(?i)^(.*?)\\b(?:cap[ií]tulo|episodio|cap|ep)\\.?\\s*(\\d{1,3})\\b.*$"),
+                                    Regex("(?i)^(.*?)\\s(\\d{1,3})$")
+                                )
+                                var serieNombre = movieTitle.trim()
+                                var temporada = 1
+                                var capitulo = 0
+                                for ((idx, patron) in patrones.withIndex()) {
+                                    val m = patron.find(movieTitle) ?: continue
+                                    serieNombre = m.groupValues[1].trim().trim('-', ' ').ifEmpty { movieTitle }
+                                    if (idx < 2) {
+                                        temporada = m.groupValues[2].toIntOrNull() ?: 1
+                                        capitulo = m.groupValues[3].toIntOrNull() ?: 0
+                                    } else {
+                                        capitulo = m.groupValues[2].toIntOrNull() ?: 0
+                                    }
+                                    break
+                                }
+                                if (capitulo > 0) {
+                                    movieTitle = "$serieNombre T%02d E%02d".format(temporada, capitulo)
+                                }
+                                genreGroup = "$genreGroup · $serieNombre"
+                                val seccion = if (genreGroup.startsWith("Series")) "2" else "3"
+                                claveOrden = "$seccion-" + serieNombre.lowercase() +
+                                    "-%02d-%03d".format(temporada, capitulo)
+                            }
+
                             // Sanitizar comillas dobles y saltos de linea para no romper el parser del reproductor IPTV
                             val cleanMovieTitle = movieTitle.replace("\"", "'").trim()
                             val cleanOverviewBody = overview.replace("\"", "'").replace("\n", " ").replace("\r", " ").trim()
@@ -1500,20 +1561,20 @@ class TelegramBotService : Service() {
                             if (entry.iaFile != null) {
                                 val directUrl = "https://archive.org/download/$iaItemId/${Uri.encode(entry.iaFile)}"
                                 val logoAttr = if (posterUrl.isNotEmpty()) " tvg-logo=\"$posterUrl\"" else ""
-                                m3uContent.append("#EXTINF:-1$logoAttr group-title=\"$genreGroup\" description=\"$cleanOverview\",$cleanMovieTitle$year [IA]\n")
-                                m3uContent.append("$directUrl\n")
+                                entradasM3u.add(claveOrden to "#EXTINF:-1$logoAttr group-title=\"$genreGroup\" description=\"$cleanOverview\",$cleanMovieTitle$year [IA]\n$directUrl\n")
                             }
 
                             // Entrada para Hugging Face
                             if (entry.hfPath != null) {
                                 val directUrl = "https://huggingface.co/datasets/$hfRepoId/resolve/main/${Uri.encode(entry.hfPath)}"
                                 val logoAttr = if (posterUrl.isNotEmpty()) " tvg-logo=\"$posterUrl\"" else ""
-                                m3uContent.append("#EXTINF:-1$logoAttr group-title=\"$genreGroup\" description=\"$cleanOverview\",$cleanMovieTitle$year [HF]\n")
-                                m3uContent.append("$directUrl\n")
+                                entradasM3u.add(claveOrden to "#EXTINF:-1$logoAttr group-title=\"$genreGroup\" description=\"$cleanOverview\",$cleanMovieTitle$year [HF]\n$directUrl\n")
                             }
 
                             resolvedCount++
                         }
+                        entradasM3u.sortedBy { it.first }.forEach { m3uContent.append(it.second) }
+
                         // 5. Guardar la lista M3U en Hugging Face en segundo plano
                         sendTelegramMessage(chatId, "💾 Guardando lista unificada en Hugging Face como `peliculas.m3u`...")
                         val commitUrl = "https://huggingface.co/api/$typePath/$hfRepoId/commit/main"
