@@ -18,6 +18,10 @@ jobs:
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > hfmanager-release.p12
           test -s hfmanager-release.p12 || { echo "::error::Falta el secreto KEYSTORE_BASE64 o está vacío"; exit 1; }
+      - name: Clonar whisper.cpp para Traductor LIVE (en el celular, sin cuotas)
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git traductor/src/main/cpp/whisper.cpp
+          test -f traductor/src/main/cpp/whisper.cpp/src/whisper.cpp
       - name: Compilar release firmado
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/hfmanager-release.p12
