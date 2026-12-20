@@ -92,7 +92,7 @@ class HfLfsUploader(
     /**
      * Calcula el hash SHA-256 de un Uri de Android de forma secuencial y sin cargar en RAM.
      */
-    suspend fun calculateMetadata(uri: Uri, tmdbId: String, extension: String): FileMetadata = withContext(Dispatchers.IO) {
+    suspend fun calculateMetadata(uri: Uri, tmdbId: String, extension: String, prefijoTitulo: String = ""): FileMetadata = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var originalName = "unknown_file"
         var size: Long = 0
@@ -129,7 +129,7 @@ class HfLfsUploader(
 
         UploadTracker.updateState(UploadTracker.UploadState.Processing(originalName, "Renombrando archivo según metadatos..."))
 
-        val newName = MovieNaming.hfPath(tmdbId, sha256, extension, originalName)
+        val newName = MovieNaming.hfPath(tmdbId, sha256, extension, prefijoTitulo + originalName)
 
         UploadTracker.addLog("PROCESS: Ruta y nombre de destino: $newName")
         return@withContext FileMetadata(originalName, newName, calculatedSize, sha256, uploadUri)

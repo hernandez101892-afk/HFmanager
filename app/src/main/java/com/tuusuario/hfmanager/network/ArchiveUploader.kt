@@ -139,7 +139,7 @@ class ArchiveUploader(
         fun onProgress(bytesWritten: Long, totalBytes: Long)
     }
 
-    suspend fun calculateMetadata(uri: Uri, tmdbId: String, extension: String): FileMetadata = withContext(Dispatchers.IO) {
+    suspend fun calculateMetadata(uri: Uri, tmdbId: String, extension: String, prefijoTitulo: String = ""): FileMetadata = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var originalName = "unknown_file"
         var size: Long = 0
@@ -173,7 +173,7 @@ class ArchiveUploader(
         } ?: throw IOException("No se pudo abrir el flujo de entrada para el archivo local")
         if (size == 0L) size = calculatedSize
         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-        val newName = MovieNaming.fileName(tmdbId, sha256, extension, originalName)
+        val newName = MovieNaming.fileName(tmdbId, sha256, extension, prefijoTitulo + originalName)
 
         return@withContext FileMetadata(originalName, newName, calculatedSize, uploadUri)
     }
