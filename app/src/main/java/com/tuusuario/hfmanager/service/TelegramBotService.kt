@@ -1468,6 +1468,35 @@ class TelegramBotService : Service() {
                                         UploadTracker.addLog("PROCESS_WARN: TMDB TV '$movieTitle': ${e.message}")
                                     }
                                 }
+                                // Respaldo AniList (gratis, sin llave) si TMDB
+                                // no trajo póster de la serie/kdrama/anime.
+                                if ((genreGroup == "Series" || genreGroup == "Kdramas") && posterUrl.isEmpty()) {
+                                    try {
+                                        val nombreBusqueda = movieTitle
+                                            .replace(Regex("(?i)\\sT\\d{1,2}\\sE\\d{1,3}.*$"), "").trim()
+                                        val cuerpo = JSONObject()
+                                            .put("query", "query(\$s:String){Media(search:\$s,type:ANIME){title{romaji english} episodes status coverImage{large} description(asHtml:false)}}")
+                                            .put("variables", JSONObject().put("s", nombreBusqueda))
+                                        val reqAl = Request.Builder()
+                                            .url("https://graphql.anilist.co")
+                                            .post(cuerpo.toString().toRequestBody("application/json".toMediaType()))
+                                            .build()
+                                        client.newCall(reqAl).execute().use { rAl ->
+                                            if (rAl.isSuccessful) {
+                                                val media = JSONObject(rAl.body?.string() ?: "{}")
+                                                    .optJSONObject("data")?.optJSONObject("Media")
+                                                val cover = media?.optJSONObject("coverImage")?.optString("large", "") ?: ""
+                                                if (cover.isNotEmpty()) posterUrl = cover
+                                                val desc = media?.optString("description", "") ?: ""
+                                                if (desc.isNotEmpty() && overview.startsWith("Capítulo")) {
+                                                    overview = desc.replace(Regex("<[^>]+>"), " ").trim()
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        UploadTracker.addLog("PROCESS_WARN: AniList '$movieTitle': ${e.message}")
+                                    }
+                                }
                                 if (movieTitle.contains("joven genio", ignoreCase = true)) {
                                     posterUrl = "https://www.razon.com.mx/resizer/v2/GSMW4HL3RRCS5LW2Z6QJVI6GMQ.jpg?auth=2282cd8ab1ff75adc6c48ef0384bcc586a6d1b33c3077903d9d66515920d2d33&smart=true&width=750&height=1000&quality=85"
                                     overview = "Drama corto de GoodShort. Luis, rechazado por la familia López y acusado de copiar a Julián, lucha por limpiar su nombre y demostrar su talento en una competencia académica clave."
