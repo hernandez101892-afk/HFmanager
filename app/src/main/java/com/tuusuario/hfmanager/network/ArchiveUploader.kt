@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import org.json.JSONObject
 import java.io.IOException
@@ -213,6 +214,17 @@ class ArchiveUploader(
             }
         }
         result
+    }
+
+    suspend fun copyArchiveFile(itemIdentifier: String, from: String, to: String): Boolean = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("https://s3.us.archive.org/$itemIdentifier/${Uri.encode(to)}")
+            .addHeader("Authorization", "LOW $accessKey:$secretKey")
+            .addHeader("x-amz-copy-source", "/$itemIdentifier/${Uri.encode(from)}")
+            .addHeader("x-archive-queue-derive", "1")
+            .put(ByteArray(0).toRequestBody(null))
+            .build()
+        client.newCall(request).execute().use { it.isSuccessful }
     }
 
     suspend fun deleteArchiveFile(itemIdentifier: String, fileName: String): Boolean = withContext(Dispatchers.IO) {
