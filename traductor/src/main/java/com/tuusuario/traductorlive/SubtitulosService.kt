@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -19,7 +20,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -40,10 +45,17 @@ class SubtitulosService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val corriendo = AtomicBoolean(false)
     private val ocupado = AtomicBoolean(false)
+    private val pausado = AtomicBoolean(false)
     private var projection: MediaProjection? = null
     private var record: AudioRecord? = null
-    private var overlay: TextView? = null
+    private var overlay: LinearLayout? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var subtituloView: TextView? = null
+    private var estadoView: TextView? = null
+    private var opcionesView: LinearLayout? = null
+    private var botonPausa: Button? = null
     private var windowManager: WindowManager? = null
+    @Volatile private var ultimoSubtitulo: String = "…"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -94,32 +106,162 @@ class SubtitulosService : Service() {
         )
     }
 
-    private fun mostrarOverlay(texto: String) {
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    /**
+     * Burbuja flotante tipo Messenger: mascota circular arrastrable con
+     * anillo neón y, junto a ella, la burbuja del subtítulo con su estado.
+     * Toque corto en la mascota alterna opciones (Pausar/Reanudar, Cerrar);
+     * arrastrar más allá del umbral mueve la burbuja y no dispara el toque.
+     */
+    private fun mostrarOverlay(texto: String, estado: String = "Escuchando…") {
         main.post {
             if (overlay == null) {
-                val tv = TextView(this).apply {
-                    setTextColor(Color.WHITE)
-                    textSize = 20f
-                    setBackgroundColor(Color.argb(170, 0, 0, 0))
-                    setPadding(32, 20, 32, 20)
+                val morado = Color.parseColor("#7C3AED")
+                val cian = Color.parseColor("#22D3EE")
+
+                val mascota = TextView(this).apply {
+                    text = "🤖"
+                    textSize = 30f
                     gravity = Gravity.CENTER
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR, intArrayOf(morado, cian)
+                    ).apply {
+                        shape = GradientDrawable.OVAL
+                        setStroke(dp(3), cian)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
                 }
+
+                subtituloView = TextView(this).apply {
+                    setTextColor(Color.WHITE)
+                    textSize = 17f
+                    maxWidth = dp(240)
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(190, 7, 8, 24))
+                        cornerRadius = dp(18).toFloat()
+                        setStroke(dp(1), morado)
+                    }
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                }
+                estadoView = TextView(this).apply {
+                    setTextColor(cian)
+                    textSize = 12f
+                    setPadding(dp(14), dp(4), 0, 0)
+                }
+
+                botonPausa = Button(this).apply {
+                    text = "Pausar"
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(morado)
+                        cornerRadius = dp(14).toFloat()
+                    }
+                    setOnClickListener {
+                        val ahora = !pausado.get()
+                        pausado.set(ahora)
+                        text = if (ahora) "Reanudar" else "Pausar"
+                        estadoView?.text = if (ahora) "Pausado" else "Escuchando…"
+                    }
+                }
+                val botonCerrar = Button(this).apply {
+                    text = "Cerrar"
+                    textSize = 13f
+                    setTextColor(cian)
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(190, 7, 8, 24))
+                        cornerRadius = dp(14).toFloat()
+                        setStroke(dp(1), cian)
+                    }
+                    setOnClickListener { detener() }
+                }
+                opcionesView = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    visibility = View.GONE
+                    addView(botonPausa)
+                    addView(botonCerrar)
+                }
+
+                val columna = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(8), 0, 0, 0)
+                    addView(subtituloView)
+                    addView(estadoView)
+                    addView(opcionesView)
+                }
+
+                val contenedor = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(mascota)
+                    addView(columna)
+                }
+
                 val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                     PixelFormat.TRANSLUCENT
                 ).apply {
-                    gravity = Gravity.BOTTOM
-                    y = 160
+                    gravity = Gravity.TOP or Gravity.START
+                    x = dp(16)
+                    y = dp(320)
                 }
+                overlayParams = params
                 windowManager = getSystemService(WindowManager::class.java)
-                windowManager?.addView(tv, params)
-                overlay = tv
+                windowManager?.addView(contenedor, params)
+                overlay = contenedor
+
+                // Arrastrar mueve; toque corto (sin pasar el umbral) abre opciones.
+                var inicioX = 0
+                var inicioY = 0
+                var toqueX = 0f
+                var toqueY = 0f
+                var arrastro = false
+                mascota.setOnTouchListener { _, ev ->
+                    when (ev.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            inicioX = params.x
+                            inicioY = params.y
+                            toqueX = ev.rawX
+                            toqueY = ev.rawY
+                            arrastro = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - toqueX
+                            val dy = ev.rawY - toqueY
+                            if (kotlin.math.abs(dx) > dp(8) || kotlin.math.abs(dy) > dp(8)) {
+                                arrastro = true
+                            }
+                            if (arrastro) {
+                                params.x = inicioX + dx.toInt()
+                                params.y = inicioY + dy.toInt()
+                                try {
+                                    windowManager?.updateViewLayout(contenedor, params)
+                                } catch (e: Exception) {
+                                    // vista ya retirada
+                                }
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!arrastro) {
+                                opcionesView?.visibility =
+                                    if (opcionesView?.visibility == View.VISIBLE) View.GONE
+                                    else View.VISIBLE
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
             }
-            overlay?.text = texto
+            ultimoSubtitulo = texto
+            subtituloView?.text = texto
+            if (!pausado.get()) estadoView?.text = estado
         }
     }
 
@@ -187,20 +329,20 @@ class SubtitulosService : Service() {
     }
 
     private fun procesar(pcm: ByteArray) {
+        if (pausado.get()) return
         // Silencio: no gastar peticiones.
         if (rms(pcm) < 300.0) return
         try {
-            val hf = HfClient(Prefs.token(this))
-            val texto = hf.transcribir(wav(pcm))
-            if (texto.isBlank()) return
-            val idioma = when (val elegido = Prefs.idioma(this)) {
-                "zh", "en" -> elegido
-                else -> if (texto.any { it in '一'..'鿿' }) "zh" else "en"
+            mostrarOverlay(ultimoSubtitulo, "Traduciendo…")
+            val cliente = HfClient(Prefs.spaceUrl(this), Prefs.token(this))
+            val traduccion = cliente.traducirAudio(wav(pcm), Prefs.idioma(this))
+            if (traduccion.isNotBlank()) {
+                mostrarOverlay(traduccion, "Escuchando…")
+            } else {
+                mostrarOverlay(ultimoSubtitulo, "Escuchando…")
             }
-            val traduccion = hf.traducir(texto, idioma)
-            if (traduccion.isNotBlank()) mostrarOverlay(traduccion)
         } catch (e: Exception) {
-            mostrarOverlay("Error: ${e.message?.take(120)}")
+            mostrarOverlay("⚠ ${e.message?.take(80)}", "Escuchando…")
         }
     }
 
@@ -251,6 +393,9 @@ class SubtitulosService : Service() {
                 }
             }
             overlay = null
+            subtituloView = null
+            estadoView = null
+            opcionesView = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -266,6 +411,9 @@ class SubtitulosService : Service() {
             }
         }
         overlay = null
+        subtituloView = null
+        estadoView = null
+        opcionesView = null
         projection?.stop()
         super.onDestroy()
     }
