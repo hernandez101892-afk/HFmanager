@@ -201,7 +201,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    estadoModelo.text = "⚠ ${e.message?.take(120)}"
+                    estadoModelo.text = "⚠ No se pudo descargar. Revisa tu internet y toca otra vez el botón."
                 }
             }
         }.start()

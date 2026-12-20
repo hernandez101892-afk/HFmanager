@@ -12,7 +12,9 @@ import java.util.concurrent.TimeUnit
 /**
  * Inglés -> español EN EL CELULAR con ML Kit Translate (gratis, offline
  * después de bajar el modelo de idioma una vez, ~30 MB). Sin cuentas ni
- * cuotas. Si ML Kit falla, se muestra el inglés de Whisper tal cual.
+ * cuotas. Si ML Kit falla por lo que sea, se muestra el inglés de Whisper
+ * tal cual: nunca truena ni deja sin subtítulo (en la 2.0 un NPE interno
+ * de ML Kit se mostró crudo en pantalla; por eso todo va con try/catch).
  */
 object TraductorEs {
 
@@ -35,6 +37,7 @@ object TraductorEs {
      */
     fun asegurarModelo(): Boolean {
         if (modeloListo) return true
+        return try {
         val espera = CountDownLatch(1)
         var ok = false
         // Sin exigir Wi-Fi: Carlos decide; son ~30 MB una sola vez.
@@ -46,12 +49,17 @@ object TraductorEs {
             }
         espera.await(180, TimeUnit.SECONDS)
         modeloListo = ok
-        return ok
+        ok
+        } catch (e: Exception) {
+            Log.w("TraductorWhisper", "ML Kit tronó bajando el modelo", e)
+            false
+        }
     }
 
     /** Traduce o devuelve el texto en inglés si ML Kit no puede. Bloqueante. */
     fun aEspanol(textoEn: String): String {
         if (textoEn.isBlank()) return textoEn
+        return try {
         if (!asegurarModelo()) return textoEn
         val espera = CountDownLatch(1)
         var salida: String? = null
@@ -62,6 +70,10 @@ object TraductorEs {
                 espera.countDown()
             }
         espera.await(20, TimeUnit.SECONDS)
-        return salida?.takeIf { it.isNotBlank() } ?: textoEn
+        salida?.takeIf { it.isNotBlank() } ?: textoEn
+        } catch (e: Exception) {
+            Log.w("TraductorWhisper", "ML Kit tronó traduciendo", e)
+            textoEn
+        }
     }
 }
