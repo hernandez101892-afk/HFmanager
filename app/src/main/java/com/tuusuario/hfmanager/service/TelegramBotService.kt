@@ -365,6 +365,10 @@ class TelegramBotService : Service() {
         
         if (command in listOf("/sync", "/repair", "/cleanup")) {
             getSharedPreferences("hfmanager_pending", MODE_PRIVATE).edit().putString("pending_command", trimmedText).apply()
+            // Proceso nuevo: limpiar la cancelación anterior, si no el
+            // /repair y el /sync se cancelan solos al instante (la bandera
+            // quedaba encendida desde el último Cancelar).
+            UploadTracker.resetCancellation()
         }
         UploadTracker.addLog("TELEGRAM: Comando recibido: '$trimmedText' de chat $chatId")
 
