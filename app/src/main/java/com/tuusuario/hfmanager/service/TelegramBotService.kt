@@ -367,7 +367,7 @@ class TelegramBotService : Service() {
             args[0].lowercase()
         }
         
-        if (command in listOf("/sync", "/kdramas", "/repair", "/cleanup")) {
+        if (command in listOf("/sync", "/kdramas", "/series", "/repair", "/cleanup")) {
             getSharedPreferences("hfmanager_pending", MODE_PRIVATE).edit().putString("pending_command", trimmedText).apply()
             // Proceso nuevo: limpiar la cancelación anterior, si no el
             // /repair y el /sync se cancelan solos al instante (la bandera
@@ -389,7 +389,7 @@ class TelegramBotService : Service() {
                     🔄 `/upload <ext> [id_o_busqueda]` - Inteligente: busca local por nombre o ID TMDB, limpia, asocia, renombra físicamente en local y sube.
                     🔄 `/sync <ext>` - Sincronizacion dual: valida existencia en IA y HF, renombra localmente y sube lo faltante a la nube correspondiente.
                     📺 `/m3u` - Genera lista IPTV M3U unificada de IA y HF con posters de TMDB, la guarda en Hugging Face y te da el enlace RAW.
-                    🛑 `/kdramas` - Sincronizar capítulos (mp4/mkv desde 20 MB, sin filtro de películas).\n                    🛑 `/cancel` - Cancelar la subida asíncrona que esté activa.
+                    🛑 `/kdramas` y `/series` - Sincronizar capítulos de su carpeta (mp4/mkv desde 20 MB).\n                    🛑 `/cancel` - Cancelar la subida asíncrona que esté activa.
                     📝 `/rename <id_incorrecto> <id_correcto>` - Corrige un ID de película incorrecto remotamente y en local.
                     🔧 `/repair` - Auditoría completa: identifica, renombra local y repara subidas incompletas sin re-subir gigabytes.
                     📦 `/repos` - Listar todos tus repositorios en el Hub.
@@ -1039,33 +1039,39 @@ class TelegramBotService : Service() {
                 }
             }
 
-            "/sync", "/kdramas" -> {
+            "/sync", "/kdramas", "/series" -> {
                 val esKdrama = command == "/kdramas"
-                val folderUriStr = if (command == "/kdramas") settings.getKdramasFolderUri() else settings.getTargetFolderUri()
+                val esSerie = command == "/series"
+                val esCapitulo = esKdrama || esSerie
+                val folderUriStr = when (command) {
+                    "/kdramas" -> settings.getKdramasFolderUri()
+                    "/series" -> settings.getSeriesFolderUri()
+                    else -> settings.getTargetFolderUri()
+                }
                 val hfRepoId = settings.getHfBackupRepo()
                 val iaItemId = settings.getTargetRepo()
                 val hfToken = settings.getHfBackupToken()
                 val hfRepoType = "dataset"
 
                 if (folderUriStr.isEmpty() || hfRepoId.isEmpty() || hfToken.isEmpty() || iaItemId.isEmpty()) {
-                    sendTelegramMessage(chatId, if (esKdrama)
-                        "❌ Primero elige tu carpeta de kdramas en la app: Ajustes → Carpeta de kdramas."
+                    sendTelegramMessage(chatId, if (esCapitulo)
+                        "❌ Primero elige tu carpeta de ${if (esKdrama) "kdramas" else "series"} en la app: Ajustes → Carpeta de ${if (esKdrama) "kdramas" else "series"}."
                     else
                         "❌ Configura primero tu Dataset, Token, Carpeta e Item de Internet Archive.")
                     return
                 }
 
-                if (!esKdrama && args.size < 2) {
+                if (!esCapitulo && args.size < 2) {
                     sendTelegramMessage(chatId, "⚠️ Modo de uso correcto: `/sync <ext>` (Ej: `/sync mp4`)")
                     return
                 }
-                val ext = if (esKdrama) "mp4" else args[1]
+                val ext = if (esCapitulo) "mp4" else args[1]
                 // Películas: mínimo 200 MB. Kdramas: capítulos, mínimo 20 MB
                 // solo para no subir clips sueltos.
-                val minBytes = if (esKdrama) 20L * 1024 * 1024 else minPeliculaBytes
+                val minBytes = if (esCapitulo) 20L * 1024 * 1024 else minPeliculaBytes
 
-                sendTelegramMessage(chatId, if (esKdrama)
-                    "🎎 Revisando tu carpeta de kdramas...\nCapítulos mp4/mkv desde 20 MB, sin límite de arriba. Comparo con Internet Archive y Hugging Face y subo lo que falte."
+                sendTelegramMessage(chatId, if (esCapitulo)
+                    "${if (esKdrama) "🎎" else "📺"} Revisando tu carpeta de ${if (esKdrama) "kdramas" else "series"}...\nCapítulos mp4/mkv desde 20 MB, sin límite de arriba. Comparo con Internet Archive y Hugging Face y subo lo que falte."
                 else
                     "🎬 Revisando tus películas...\nSolo archivos de 200 MB para arriba. Comparo tu celular con Internet Archive y Hugging Face y subo lo que falte.")
                 UploadTracker.addLog("TELEGRAM: Comando $command recibido.")
@@ -1083,12 +1089,12 @@ class TelegramBotService : Service() {
                         val localFiles = documentFile.listFiles()
                             .filter {
                                 val n = it.name ?: ""
-                                if (esKdrama) n.endsWith("mp4", true) || n.endsWith("mkv", true)
+                                if (esCapitulo) n.endsWith("mp4", true) || n.endsWith("mkv", true)
                                 else n.endsWith(ext, ignoreCase = true)
                             }
 
                         if (localFiles.isEmpty()) {
-                            sendTelegramMessage(chatId, if (esKdrama) "📂 Tu carpeta local no tiene capítulos mp4/mkv." else "📂 Tu carpeta local no tiene archivos .$ext.")
+                            sendTelegramMessage(chatId, if (esCapitulo) "📂 Tu carpeta local no tiene capítulos mp4/mkv." else "📂 Tu carpeta local no tiene archivos .$ext.")
                             return@launch
                         }
 
@@ -1147,7 +1153,7 @@ class TelegramBotService : Service() {
 
                             try {
                                 var tmdbId = extractTmdbId(oldName)
-                                if (tmdbId.isEmpty() && !esKdrama) {
+                                if (tmdbId.isEmpty() && !esCapitulo) {
                                     val cleanedName = getArchiveUploader().cleanMovieName(oldName)
                                     try {
                                         tmdbId = getArchiveUploader().fetchMovieIdFromTmdb(cleanedName)
@@ -1158,7 +1164,7 @@ class TelegramBotService : Service() {
 
                                 // Calcular metadatos para ambas plataformas
                                 val extArchivo = oldName.substringAfterLast(".", ext)
-                                val prefijo = if (esKdrama) "kdrama-" else ""
+                                val prefijo = when { esKdrama -> "kdrama-"; esSerie -> "serie-"; else -> "" }
                                 val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
                                 val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo)
 
@@ -1371,6 +1377,11 @@ class TelegramBotService : Service() {
                                     .replaceFirstChar { it.uppercase() }.ifEmpty { "Sin título" }
                                 genreGroup = "Sin TMDB"
                                 overview = "Sin ficha TMDB. Póster: fotograma de Internet Archive."
+                                if (movieTitle.startsWith("Serie ", ignoreCase = true)) {
+                                    movieTitle = movieTitle.removePrefix("Serie ").removePrefix("serie ").trim()
+                                    genreGroup = "Series"
+                                    overview = "Capítulo de serie. Póster: fotograma de Internet Archive."
+                                }
                                 if (movieTitle.startsWith("Kdrama ", ignoreCase = true)) {
                                     movieTitle = movieTitle.removePrefix("Kdrama ").removePrefix("kdrama ").trim()
                                     genreGroup = "Kdramas"
@@ -1996,7 +2007,7 @@ class TelegramBotService : Service() {
             put("text", text); put("callback_data", data)
         }
         val rows = org.json.JSONArray().apply {
-            put(org.json.JSONArray().apply { put(button("🎬 Sincronizar películas", "/sync mp4")); put(button("🎎 Sincronizar kdramas", "/kdramas")) })
+            put(org.json.JSONArray().apply { put(button("🎬 Películas", "/sync mp4")); put(button("🎎 Kdramas", "/kdramas")); put(button("📺 Series", "/series")) })
             put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")) })
             put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("💾 Respaldo", "/backup")) })
             put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
