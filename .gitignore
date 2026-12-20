@@ -15,3 +15,6 @@
 local.properties
 .idea/
 .kotlin/
+
+# whisper.cpp se clona en CI (v1.9.6), no va en el repo
+traductor/src/main/cpp/whisper.cpp/
