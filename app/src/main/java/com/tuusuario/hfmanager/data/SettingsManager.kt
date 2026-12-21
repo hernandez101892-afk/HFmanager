@@ -133,6 +133,17 @@ class SettingsManager(context: Context) {
     fun getSeriesFolderUri(): String = prefs.getString("SERIES_FOLDER_URI", "") ?: ""
 
     // --- HUGGING FACE BACKUP STREAM ---
+    // Caché diaria del Top 100 AniList: 2 peticiones al día, no por lista.
+    fun saveAnimeTop100Cache(bloque: String) = prefs.edit {
+        putString("ANIME_TOP100_CACHE", bloque)
+        putLong("ANIME_TOP100_CACHE_AT", System.currentTimeMillis())
+    }
+    fun getAnimeTop100Cache(): String {
+        val at = prefs.getLong("ANIME_TOP100_CACHE_AT", 0L)
+        if (System.currentTimeMillis() - at > 24L * 60 * 60 * 1000) return ""
+        return prefs.getString("ANIME_TOP100_CACHE", "") ?: ""
+    }
+
     fun saveHfBackupToken(token: String) = prefs.edit { putString("HF_BACKUP_TOKEN", cleanValue(token)) }
     fun getHfBackupToken(): String = cleanValue(prefs.getString("HF_BACKUP_TOKEN", "") ?: "")
 
