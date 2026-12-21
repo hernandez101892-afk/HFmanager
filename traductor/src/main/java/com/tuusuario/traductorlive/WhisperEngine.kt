@@ -162,7 +162,7 @@ object WhisperEngine {
         val partes = mutableListOf<String>()
         for (i in 0 until WhisperLib.getTextSegmentCount(contextPtr)) {
             // Segmento que Whisper cree que no es voz: casi seguro música.
-            if (WhisperLib.getSegmentNoSpeechProb(contextPtr, i) > 0.75f) continue
+            if (WhisperLib.getSegmentNoSpeechProb(contextPtr, i) > 0.6f) continue
             val texto = WhisperLib.getTextSegment(contextPtr, i).trim()
             if (texto.isNotEmpty() &&
                 (partes.isEmpty() || !partes.last().equals(texto, ignoreCase = true))
@@ -170,6 +170,35 @@ object WhisperEngine {
                 partes.add(texto)
             }
         }
-        return partes.joinToString(" ").trim()
+        val resultado = partes.joinToString(" ").trim()
+        return if (esAlucinacion(resultado)) "" else resultado
     }
+}
+
+/**
+ * Whisper con música alucina: «Ooooo…», una palabra repetida o frases
+ * de relleno. Eso no es traducción: se descarta y la burbuja dice
+ * «sin voz en este pedazo» en vez de mostrar basura.
+ */
+private fun esAlucinacion(texto: String): Boolean {
+    val limpio = texto.trim().lowercase()
+    if (limpio.isEmpty()) return true
+    val sinEspacios = limpio.replace(Regex("\\s+"), "")
+    // Un solo carácter dominando: Ooooo…, aaaaa, ……
+    val masComun = sinEspacios.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
+    if (sinEspacios.length >= 8 && masComun.toFloat() / sinEspacios.length > 0.5f) return true
+    // Muy pocos caracteres distintos para lo largo que es
+    if (sinEspacios.length >= 20 && sinEspacios.toSet().size <= 3) return true
+    // Una palabra repetida
+    val palabras = limpio.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (palabras.size >= 4 && palabras.toSet().size == 1) return true
+    if (palabras.size >= 6 && palabras.toSet().size.toFloat() / palabras.size < 0.3f) return true
+    // Frases típicas de alucinación cuando no hay voz
+    val rellenos = setOf(
+        "thank you", "thank you.", "thanks for watching", "thanks for watching.",
+        "you", "bye", "bye.", "okay", "ok", "hmm", "uh", "um", "ah", "oh",
+        "gracias", "gracias.", "subtitulos", "music", "[music]", "(music)"
+    )
+    if (limpio in rellenos) return true
+    return false
 }
