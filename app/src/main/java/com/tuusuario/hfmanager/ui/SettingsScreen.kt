@@ -1794,11 +1794,45 @@ fun BuscadorTabContent(context: Context) {
             OutlinedButton(onClick = { webViewRef?.goBack() }) { Text("◀", color = CyberNeonCyan) }
             OutlinedButton(onClick = { webViewRef?.goForward() }) { Text("▶", color = CyberNeonCyan) }
             OutlinedButton(onClick = { webViewRef?.reload() }) { Text("⟳", color = CyberNeonCyan) }
+            OutlinedButton(onClick = {
+                // Pasar la página actual a 1DM para que detecte el video
+                val destino = urlActual
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(destino)).apply {
+                        setPackage("idm.internet.download.manager")
+                    }
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    try {
+                        val intentPlus = Intent(Intent.ACTION_VIEW, Uri.parse(destino)).apply {
+                            setPackage("idm.internet.download.manager.plus")
+                        }
+                        context.startActivity(intentPlus)
+                    } catch (e2: Exception) {
+                        Toast.makeText(context, "Instala 1DM desde Play Store para descargar", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }) { Text("1DM", color = CyberSuccessGreen, fontWeight = FontWeight.Bold) }
             Text(
                 text = if (cargando) "Cargando…" else urlActual,
                 color = CyberTextMuted, fontSize = 10.sp, maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val q = consulta.trim()
+            OutlinedButton(onClick = {
+                webViewRef?.loadUrl("https://duckduckgo.com/?q=" + Uri.encode(q + " anime capitulos"))
+            }) { Text("🌐 Red", color = CyberNeonCyan, fontSize = 11.sp) }
+            OutlinedButton(onClick = {
+                webViewRef?.loadUrl("https://anilist.co/search/anime?search=" + Uri.encode(q))
+            }) { Text("🎌 AniList", color = CyberNeonCyan, fontSize = 11.sp) }
+            OutlinedButton(onClick = {
+                webViewRef?.loadUrl("https://www.themoviedb.org/search?query=" + Uri.encode(q))
+            }) { Text("🎬 TMDB", color = CyberNeonCyan, fontSize = 11.sp) }
         }
         AndroidView(
             modifier = Modifier.fillMaxSize().padding(top = 6.dp),
