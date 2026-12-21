@@ -1658,6 +1658,65 @@ class TelegramBotService : Service() {
                         }
                         entradasM3u.sortedBy { it.first }.forEach { m3uContent.append(it.second) }
 
+                        // Top 100 animes más populares de AniList (gratis,
+                        // sin llave) con póster, solo en hf_peliculas.m3u.
+                        // El enlace temporal es la ficha de AniList, listo
+                        // para cambiarlo por el enlace de descarga.
+                        val hfM3uContent = StringBuilder(m3uContent)
+                        var animeAgregados = 0
+                        try {
+                            var puesto = 0
+                            for (pagina in 1..2) {
+                                val cuerpo = JSONObject()
+                                    .put("query", "query(\$p:Int){Page(page:\$p,perPage:50){media(type:ANIME,sort:POPULARITY_DESC,isAdult:false){title{romaji english} episodes averageScore seasonYear coverImage{extraLarge large} siteUrl genres description(asHtml:false)}}}")
+                                    .put("variables", JSONObject().put("p", pagina))
+                                val reqAl = Request.Builder()
+                                    .url("https://graphql.anilist.co")
+                                    .post(cuerpo.toString().toRequestBody("application/json".toMediaType()))
+                                    .build()
+                                client.newCall(reqAl).execute().use { rAl ->
+                                    if (rAl.isSuccessful) {
+                                        val lista = JSONObject(rAl.body?.string() ?: "{}")
+                                            .optJSONObject("data")?.optJSONObject("Page")
+                                            ?.optJSONArray("media")
+                                        if (lista != null) {
+                                            for (i in 0 until lista.length()) {
+                                                val a = lista.getJSONObject(i)
+                                                puesto++
+                                                val titulos = a.optJSONObject("title")
+                                                val nombre = (titulos?.optString("english", "")?.ifEmpty { titulos.optString("romaji", "") }
+                                                    ?: "Anime").replace("\"", "'")
+                                                val anio = a.optInt("seasonYear", 0)
+                                                val poster = a.optJSONObject("coverImage")?.optString("extraLarge", "")
+                                                    ?.ifEmpty { a.optJSONObject("coverImage")?.optString("large", "") ?: "" } ?: ""
+                                                val caps = a.optInt("episodes", 0)
+                                                val nota = a.optInt("averageScore", 0)
+                                                val generos = a.optJSONArray("genres")?.let { g ->
+                                                    (0 until g.length()).joinToString(", ") { g.optString(it) }
+                                                } ?: ""
+                                                val desc = ("Top 100 AniList · Puesto $puesto" +
+                                                    (if (caps > 0) " · $caps capítulos" else "") +
+                                                    (if (nota > 0) " · Nota $nota/100" else "") +
+                                                    (if (generos.isNotEmpty()) " · $generos" else "") +
+                                                    ". Enlace temporal: ficha AniList, pendiente enlace de descarga.")
+                                                    .replace("\"", "'")
+                                                val logo = if (poster.isNotEmpty()) " tvg-logo=\"$poster\"" else ""
+                                                val anioTxt = if (anio > 0) " ($anio)" else ""
+                                                hfM3uContent.append("#EXTINF:-1$logo group-title=\"Anime Top 100\" description=\"$desc\",#$puesto $nombre$anioTxt [AniList]\n")
+                                                hfM3uContent.append(a.optString("siteUrl", "https://anilist.co") + "\n")
+                                                animeAgregados++
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            UploadTracker.addLog("PROCESS_WARN: Top 100 AniList: ${e.message}")
+                        }
+                        if (animeAgregados > 0) {
+                            sendTelegramMessage(chatId, "🎌 Top 100 AniList agregado a hf_peliculas.m3u: $animeAgregados animes con póster.")
+                        }
+
                         // 5. Guardar la lista M3U en Hugging Face en segundo plano
                         sendTelegramMessage(chatId, "💾 Guardando lista unificada en Hugging Face como `peliculas.m3u`...")
                         val commitUrl = "https://huggingface.co/api/$typePath/$hfRepoId/commit/main"
@@ -1682,7 +1741,7 @@ class TelegramBotService : Service() {
                             put("key", "file")
                             put("value", JSONObject().apply {
                                 put("path", "hf_peliculas.m3u")
-                                put("content", android.util.Base64.encodeToString(m3uContent.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
+                                put("content", android.util.Base64.encodeToString(hfM3uContent.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
                                 put("encoding", "base64")
                             })
                         }
