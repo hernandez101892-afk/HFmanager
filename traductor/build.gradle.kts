@@ -81,4 +81,5 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     // Inglés -> español offline en el celular (gratis, sin cuenta).
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation(libs.okhttp)
 }
