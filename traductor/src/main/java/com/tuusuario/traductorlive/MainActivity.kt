@@ -191,7 +191,9 @@ class MainActivity : Activity() {
                     runOnUiThread { estadoModelo.text = "Descargando Whisper… $porcentaje%" }
                 }
                 runOnUiThread { estadoModelo.text = "Descargando español (ML Kit)…" }
-                val espanolOk = TraductorEs.asegurarModelo()
+                val espanolOk = TraductorEs.asegurarModelo(
+                    com.google.mlkit.nl.translate.TranslateLanguage.CHINESE
+                ) && TraductorEs.asegurarModelo()
                 runOnUiThread {
                     estadoModelo.text = if (espanolOk) {
                         "✓ Whisper y español listos en tu celular. Sin cuotas."

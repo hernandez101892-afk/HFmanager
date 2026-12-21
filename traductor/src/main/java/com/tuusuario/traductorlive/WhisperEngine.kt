@@ -149,15 +149,15 @@ object WhisperEngine {
     }
 
     /**
-     * Traduce un pedazo de audio (16 kHz mono float) a texto en INGLÉS.
+     * Transcribe un pedazo de audio (16 kHz mono float) en su idioma original.
      * Devuelve "" si no hay voz (música/silencio). Bloqueante, hilo de fondo,
      * y de a un pedazo a la vez (whisper.cpp no es para varios hilos a la vez).
      */
     @Synchronized
-    fun traducirAingles(c: Context, audio: FloatArray, idioma: String): String {
+    fun transcribir(c: Context, audio: FloatArray, idioma: String): String {
         cargar(c)
         val hilos = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-        val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, true)
+        val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, false)
         if (rc != 0) throw IllegalStateException("Whisper falló en este pedazo (código $rc)")
         val partes = mutableListOf<String>()
         for (i in 0 until WhisperLib.getTextSegmentCount(contextPtr)) {

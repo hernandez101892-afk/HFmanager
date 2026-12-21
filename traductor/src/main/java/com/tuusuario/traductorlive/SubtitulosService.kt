@@ -365,12 +365,12 @@ class SubtitulosService : Service() {
                 i += 2
             }
             val voz = PuertaEspectral.quitarMusica(audio)
-            val textoEn = WhisperEngine.traducirAingles(this, voz, Prefs.idioma(this))
+            val textoEn = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
             if (textoEn.isBlank()) {
                 mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
                 return
             }
-            // Inglés -> español en el celular; si ML Kit falla, inglés tal cual.
+            // Original -> español directo en el celular; si ML Kit falla, original tal cual.
             val traduccion = TraductorEs.aEspanol(textoEn)
             mostrarOverlay(traduccion, "Escuchando…")
         } catch (e: Exception) {
