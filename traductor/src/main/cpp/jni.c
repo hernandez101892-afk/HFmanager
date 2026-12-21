@@ -61,10 +61,10 @@ Java_com_tuusuario_traductorlive_WhisperLib_fullTranscribe(
     params.suppress_blank = true;
     params.suppress_nst = true;      /* fuera tokens que no son voz */
     params.temperature = 0.0f;
-    params.temperature_inc = 0.2f;   /* reintenta si sale basura */
-    params.entropy_thold = 2.2f;     /* como compression_ratio_threshold */
-    params.logprob_thold = -1.0f;
-    params.no_speech_thold = 0.6f;
+    params.temperature_inc = 0.0f;   /* sin reintentos: con musica inventa */
+    params.entropy_thold = 1.8f;     /* estricto: texto repetido = basura */
+    params.logprob_thold = -0.8f;
+    params.no_speech_thold = 0.5f;
 
     whisper_reset_timings(context);
     int rc = whisper_full(context, params, audio, n);
