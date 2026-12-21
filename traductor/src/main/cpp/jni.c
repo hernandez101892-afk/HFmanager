@@ -19,8 +19,10 @@ Java_com_tuusuario_traductorlive_WhisperLib_initContext(
         JNIEnv *env, jobject thiz, jstring model_path_str) {
     UNUSED(thiz);
     const char *model_path = (*env)->GetStringUTFChars(env, model_path_str, NULL);
+    struct whisper_context_params cparams = whisper_context_default_params();
+    cparams.flash_attn = true; /* mas rapido en CPU moderno */
     struct whisper_context *context =
-        whisper_init_from_file_with_params(model_path, whisper_context_default_params());
+        whisper_init_from_file_with_params(model_path, cparams);
     (*env)->ReleaseStringUTFChars(env, model_path_str, model_path);
     return (jlong) context;
 }
@@ -65,6 +67,7 @@ Java_com_tuusuario_traductorlive_WhisperLib_fullTranscribe(
     params.entropy_thold = 1.8f;     /* estricto: texto repetido = basura */
     params.logprob_thold = -0.8f;
     params.no_speech_thold = 0.5f;
+    params.greedy.best_of = 1;
 
     whisper_reset_timings(context);
     int rc = whisper_full(context, params, audio, n);
