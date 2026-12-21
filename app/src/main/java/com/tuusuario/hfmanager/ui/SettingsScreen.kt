@@ -50,6 +50,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import android.app.DownloadManager
+import android.os.Environment
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.ui.viewinterop.AndroidView
 
 private val TMDB_UNDERSCORE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
 private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
@@ -186,12 +195,28 @@ fun SettingsScreen() {
                     selectedContentColor = CyberNeonCyan,
                     unselectedContentColor = CyberTextMuted
                 )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = {
+                        Text(
+                            "04_BUSCADOR",
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp
+                        )
+                    },
+                    selectedContentColor = CyberNeonCyan,
+                    unselectedContentColor = CyberTextMuted
+                )
             }
 
             when (selectedTab) {
                 0 -> ConfigTabContent(context, settings)
                 1 -> MonitorTabContent(context)
                 2 -> PythonSyncTabContent(context, settings)
+                3 -> BuscadorTabContent(context)
             }
         }
     }
@@ -1713,4 +1738,120 @@ private fun extractTmdbId(filename: String): String {
         return matcherFallback.group(1) ?: ""
     }
     return ""
+}
+
+// ==========================================
+// PESTAÑA 4: BUSCADOR WEB (WebView)
+// Buscar capítulos/películas sin salir de la app; las descargas
+// caen en Descargas/HFmanager para moverlas a la carpeta que toque.
+// ==========================================
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BuscadorTabContent(context: Context) {
+    var consulta by remember { mutableStateOf("") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var cargando by remember { mutableStateOf(false) }
+    var urlActual by remember { mutableStateOf("https://duckduckgo.com") }
+
+    fun buscar() {
+        val q = consulta.trim()
+        if (q.isEmpty()) return
+        val destino = if (q.startsWith("http://") || q.startsWith("https://")) q
+            else if (q.contains(".") && !q.contains(" ")) "https://$q"
+            else "https://duckduckgo.com/?q=" + Uri.encode(q)
+        webViewRef?.loadUrl(destino)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(CyberDarkSpace)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = consulta,
+                onValueChange = { consulta = it },
+                placeholder = { Text("Buscar anime, serie, kdrama…", color = CyberTextMuted, fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = CyberTextLight,
+                    unfocusedTextColor = CyberTextLight,
+                    focusedBorderColor = CyberNeonCyan,
+                    unfocusedBorderColor = CyberSlate
+                )
+            )
+            Button(
+                onClick = { buscar() },
+                colors = ButtonDefaults.buttonColors(containerColor = CyberNeonCyan, contentColor = CyberDarkSpace)
+            ) { Text("IR", fontWeight = FontWeight.Bold) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = { webViewRef?.goBack() }) { Text("◀", color = CyberNeonCyan) }
+            OutlinedButton(onClick = { webViewRef?.goForward() }) { Text("▶", color = CyberNeonCyan) }
+            OutlinedButton(onClick = { webViewRef?.reload() }) { Text("⟳", color = CyberNeonCyan) }
+            Text(
+                text = if (cargando) "Cargando…" else urlActual,
+                color = CyberTextMuted, fontSize = 10.sp, maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.userAgentString =
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            cargando = true
+                            if (url != null) urlActual = url
+                        }
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            cargando = false
+                            if (url != null) urlActual = url
+                        }
+                    }
+                    webChromeClient = WebChromeClient()
+                    // Descargas directas (mp4/mkv/etc.) a Descargas/HFmanager
+                    setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                        try {
+                            val nombre = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                            val req = DownloadManager.Request(Uri.parse(url)).apply {
+                                setMimeType(mimeType)
+                                addRequestHeader("User-Agent", userAgent)
+                                val cookies = CookieManager.getInstance().getCookie(url)
+                                if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                                setTitle(nombre)
+                                setDescription("HFmanager")
+                                setNotificationVisibility(
+                                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                                )
+                                setDestinationInExternalPublicDir(
+                                    Environment.DIRECTORY_DOWNLOADS, "HFmanager/$nombre"
+                                )
+                            }
+                            val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                            dm.enqueue(req)
+                            Toast.makeText(ctx, "Descargando: $nombre", Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(ctx, "No se pudo descargar: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    loadUrl("https://duckduckgo.com")
+                    webViewRef = this
+                }
+            }
+        )
+    }
 }
