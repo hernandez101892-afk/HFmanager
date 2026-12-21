@@ -1371,6 +1371,10 @@ class TelegramBotService : Service() {
                         // Entradas con clave de orden: películas, series y
                         // kdramas agrupados por serie y capítulo en orden.
                         val entradasM3u = mutableListOf<Pair<String, String>>()
+                        // Títulos ya subidos, para no duplicar el Top 100:
+                        // si ya tienes el anime, su entrada real reemplaza
+                        // el enlace temporal de AniList.
+                        val titulosSubidos = mutableSetOf<String>()
                         // Caché TMDB TV por nombre de serie/kdrama/anime
                         val tvCache = mutableMapOf<String, Triple<Int, String, String>>()
 
@@ -1654,6 +1658,11 @@ class TelegramBotService : Service() {
                                 entradasM3u.add(claveOrden to "#EXTINF:-1$logoAttr group-title=\"$genreGroup\" description=\"$cleanOverview\",$cleanMovieTitle$year [HF]\n$directUrl\n")
                             }
 
+                            titulosSubidos.add(
+                                cleanMovieTitle.lowercase()
+                                    .replace(Regex("(?i)\\sT\\d{1,2}\\sE\\d{1,3}.*$"), "")
+                                    .replace(Regex("[^a-z0-9 ]"), "").trim()
+                            )
                             resolvedCount++
                         }
                         entradasM3u.sortedBy { it.first }.forEach { m3uContent.append(it.second) }
@@ -1666,8 +1675,29 @@ class TelegramBotService : Service() {
                         var animeAgregados = 0
                         val cacheAnime = settings.getAnimeTop100Cache()
                         if (cacheAnime.isNotEmpty()) {
-                            hfM3uContent.append(cacheAnime)
-                            animeAgregados = cacheAnime.split("#EXTINF").size - 1
+                            // Fuera de la caché los animes que ya subiste:
+                            // su entrada real ya trae tu enlace.
+                            val lineasCache = cacheAnime.lines()
+                            var iCache = 0
+                            while (iCache < lineasCache.size) {
+                                val linea = lineasCache[iCache]
+                                if (linea.startsWith("#EXTINF")) {
+                                    val tituloCache = linea.substringAfterLast(",")
+                                        .replace(Regex("^#\\d+\\s+"), "")
+                                        .replace(Regex("\\s\\(\\d{4}\\)\\s\\[AniList\\]$"), "")
+                                        .lowercase().replace(Regex("[^a-z0-9 ]"), "").trim()
+                                    if (tituloCache in titulosSubidos) {
+                                        iCache += 2
+                                        continue
+                                    }
+                                    hfM3uContent.append(linea).append("\n")
+                                    if (iCache + 1 < lineasCache.size) {
+                                        hfM3uContent.append(lineasCache[iCache + 1]).append("\n")
+                                    }
+                                    animeAgregados++
+                                    iCache += 2
+                                } else iCache++
+                            }
                         }
                         try {
                             if (animeAgregados == 0) {
@@ -1690,6 +1720,14 @@ class TelegramBotService : Service() {
                                                 val a = lista.getJSONObject(i)
                                                 puesto++
                                                 val titulos = a.optJSONObject("title")
+                                                val nombreRomaji = titulos?.optString("romaji", "") ?: ""
+                                                val nombreIngles = titulos?.optString("english", "") ?: ""
+                                                fun normalizar(s: String) = s.lowercase()
+                                                    .replace(Regex("[^a-z0-9 ]"), "").trim()
+                                                if (normalizar(nombreRomaji) in titulosSubidos ||
+                                                    normalizar(nombreIngles) in titulosSubidos) {
+                                                    continue
+                                                }
                                                 val nombre = (titulos?.optString("english", "")?.ifEmpty { titulos.optString("romaji", "") }
                                                     ?: "Anime").replace("\"", "'")
                                                 val anio = a.optInt("seasonYear", 0)
