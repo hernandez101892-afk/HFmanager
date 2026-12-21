@@ -12,4 +12,14 @@ object Prefs {
 
     fun saveIdioma(c: Context, v: String) =
         c.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit().putString("idioma", v).apply()
+
+    // "online" = Space gratis de Carlos (rápido, con internet);
+    // "celular" = Whisper en el equipo (sin internet, más lento).
+    fun modo(c: Context): String =
+        c.getSharedPreferences(NAME, Context.MODE_PRIVATE).getString("modo", "online") ?: "online"
+
+    fun saveModo(c: Context, v: String) =
+        c.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit().putString("modo", v).apply()
+
+    const val SPACE_URL = "https://hachetv-traductorlive.hf.space"
 }

@@ -30,6 +30,8 @@ class MainActivity : Activity() {
 
     private lateinit var estadoModelo: TextView
     private lateinit var idiomaSpinner: Spinner
+    private lateinit var modoSpinner: Spinner
+    private val modos = listOf("online" to "Rápido en línea (Space gratis)", "celular" to "En mi celular (sin internet)")
     private val idiomas = listOf("auto" to "Automático", "zh" to "Mandarín", "en" to "Inglés")
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -118,6 +120,31 @@ class MainActivity : Activity() {
             ).apply { setMargins(0, dp(8), 0, dp(16)) }
         }
         root.addView(idiomaSpinner)
+
+        root.addView(TextView(this).apply {
+            text = "Modo de traducción"
+            setTextColor(cian)
+            textSize = 14f
+        })
+        modoSpinner = Spinner(this).apply {
+            adapter = object : ArrayAdapter<String>(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                modos.map { it.second }
+            ) {
+                override fun getView(pos: Int, convert: View?, parent: ViewGroup): View {
+                    val v = super.getView(pos, convert, parent)
+                    (v as? TextView)?.setTextColor(Color.WHITE)
+                    return v
+                }
+            }
+            setSelection(modos.indexOfFirst { it.first == Prefs.modo(this@MainActivity) }.coerceAtLeast(0))
+            background = degradado(intArrayOf(tarjeta, tarjeta), dp(14).toFloat(), morado)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)
+            ).apply { setMargins(0, dp(8), 0, dp(16)) }
+        }
+        root.addView(modoSpinner)
 
         root.addView(Button(this).apply {
             text = "Activar subtítulos"
@@ -211,6 +238,7 @@ class MainActivity : Activity() {
 
     private fun activar() {
         Prefs.saveIdioma(this, idiomas[idiomaSpinner.selectedItemPosition].first)
+        Prefs.saveModo(this, modos[modoSpinner.selectedItemPosition].first)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

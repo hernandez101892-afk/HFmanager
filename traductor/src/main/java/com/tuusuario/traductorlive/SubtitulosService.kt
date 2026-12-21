@@ -343,19 +343,7 @@ class SubtitulosService : Service() {
         }
         chunksEnSilencio = 0
         try {
-            // Primera vez: baja Whisper (57 MB) y el modelo de español,
-            // con el avance en la burbuja. Después todo es sin internet.
-            if (!WhisperEngine.modeloDescargado(this)) {
-                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… 0%")
-            }
-            WhisperEngine.cargar(this) { porcentaje ->
-                mostrarOverlay(
-                    ultimoSubtitulo,
-                    "Descargando Whisper a tu celular… $porcentaje%"
-                )
-            }
-            mostrarOverlay(ultimoSubtitulo, "Traduciendo en tu celular…")
-            // PCM16 -> float, puerta anti-música y Whisper -> inglés.
+            // PCM16 -> float y puerta anti-música (igual en ambos modos).
             val audio = FloatArray(pcm.size / 2)
             var i = 0
             while (i + 1 < pcm.size) {
@@ -365,6 +353,31 @@ class SubtitulosService : Service() {
                 i += 2
             }
             val voz = PuertaEspectral.quitarMusica(audio)
+            // Modo rápido en línea: tu Space gratis (Whisper small en CPU,
+            // sin cuotas) responde en segundos. Si falla, cae al celular.
+            if (Prefs.modo(this) == "online") {
+                try {
+                    mostrarOverlay(ultimoSubtitulo, "Traduciendo en línea…")
+                    val es = HfClient(Prefs.SPACE_URL).traducirAudio(
+                        wavDesdeFloat(voz), Prefs.idioma(this)
+                    )
+                    if (es.isBlank()) {
+                        mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
+                    } else {
+                        mostrarOverlay(es, "Escuchando…")
+                    }
+                    return
+                } catch (e: Exception) {
+                    mostrarOverlay(ultimoSubtitulo, "En línea falló, uso tu celular…")
+                }
+            }
+            if (!WhisperEngine.modeloDescargado(this)) {
+                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… 0%")
+            }
+            WhisperEngine.cargar(this) { porcentaje ->
+                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… $porcentaje%")
+            }
+            mostrarOverlay(ultimoSubtitulo, "Traduciendo en tu celular…")
             val textoEn = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
             if (textoEn.isBlank()) {
                 mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
@@ -376,6 +389,25 @@ class SubtitulosService : Service() {
         } catch (e: Exception) {
             mostrarOverlay("⚠ ${e.message?.take(100)}", "Escuchando…")
         }
+    }
+
+    /** Float 16 kHz mono -> WAV PCM16 para mandar al Space. */
+    private fun wavDesdeFloat(audio: FloatArray): ByteArray {
+        val datos = ByteArray(audio.size * 2)
+        for (i in audio.indices) {
+            val v = (audio[i].coerceIn(-1f, 1f) * 32767).toInt()
+            datos[i * 2] = (v and 0xFF).toByte()
+            datos[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        val cab = ByteArray(44)
+        fun txt(pos: Int, s: String) { s.forEachIndexed { j, ch -> cab[pos + j] = ch.code.toByte() } }
+        fun u32(pos: Int, v: Int) { for (j in 0..3) cab[pos + j] = ((v shr (8 * j)) and 0xFF).toByte() }
+        fun u16(pos: Int, v: Int) { for (j in 0..1) cab[pos + j] = ((v shr (8 * j)) and 0xFF).toByte() }
+        txt(0, "RIFF"); u32(4, 36 + datos.size); txt(8, "WAVE"); txt(12, "fmt ")
+        u32(16, 16); u16(20, 1); u16(22, 1); u32(24, SAMPLE_RATE)
+        u32(28, SAMPLE_RATE * 2); u16(32, 2); u16(34, 16)
+        txt(36, "data"); u32(40, datos.size)
+        return cab + datos
     }
 
     private fun rms(pcm: ByteArray): Double {
