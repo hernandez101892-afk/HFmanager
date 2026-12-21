@@ -1664,7 +1664,13 @@ class TelegramBotService : Service() {
                         // para cambiarlo por el enlace de descarga.
                         val hfM3uContent = StringBuilder(m3uContent)
                         var animeAgregados = 0
+                        val cacheAnime = settings.getAnimeTop100Cache()
+                        if (cacheAnime.isNotEmpty()) {
+                            hfM3uContent.append(cacheAnime)
+                            animeAgregados = cacheAnime.split("#EXTINF").size - 1
+                        }
                         try {
+                            if (animeAgregados == 0) {
                             var puesto = 0
                             for (pagina in 1..2) {
                                 val cuerpo = JSONObject()
@@ -1710,8 +1716,14 @@ class TelegramBotService : Service() {
                                     }
                                 }
                             }
+                            }
                         } catch (e: Exception) {
                             UploadTracker.addLog("PROCESS_WARN: Top 100 AniList: ${e.message}")
+                        }
+                        if (cacheAnime.isEmpty() && animeAgregados > 0) {
+                            settings.saveAnimeTop100Cache(
+                                hfM3uContent.substring(m3uContent.length)
+                            )
                         }
                         if (animeAgregados > 0) {
                             sendTelegramMessage(chatId, "🎌 Top 100 AniList agregado a hf_peliculas.m3u: $animeAgregados animes con póster.")
