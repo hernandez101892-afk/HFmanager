@@ -37,7 +37,7 @@ class SubtitulosService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         private const val SAMPLE_RATE = 16000
-        private const val CHUNK_SECONDS = 6
+        private const val CHUNK_SECONDS = 4
     }
 
     private val main = Handler(Looper.getMainLooper())

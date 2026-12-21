@@ -156,7 +156,7 @@ object WhisperEngine {
     @Synchronized
     fun transcribir(c: Context, audio: FloatArray, idioma: String): String {
         cargar(c)
-        val hilos = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+        val hilos = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
         val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, false)
         if (rc != 0) throw IllegalStateException("Whisper falló en este pedazo (código $rc)")
         val partes = mutableListOf<String>()
