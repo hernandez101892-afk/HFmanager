@@ -45,6 +45,7 @@ import com.tuusuario.hfmanager.data.SettingsManager
 import com.tuusuario.hfmanager.data.UploadTracker
 import com.tuusuario.hfmanager.service.TelegramBotService
 import com.tuusuario.hfmanager.network.ArchiveUploader
+import com.tuusuario.hfmanager.network.QwenClient
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -239,6 +240,7 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
     var folderUriStr by remember { mutableStateOf(settings.getTargetFolderUri()) }
     var kdramasFolderUriStr by remember { mutableStateOf(settings.getKdramasFolderUri()) }
     var seriesFolderUriStr by remember { mutableStateOf(settings.getSeriesFolderUri()) }
+    var qwenSpaceUrl by remember { mutableStateOf(settings.getQwenSpaceUrl()) }
     var hfBackupToken by remember { mutableStateOf(settings.getHfBackupToken()) }
     var hfBackupRepo by remember { mutableStateOf(settings.getHfBackupRepo()) }
 
@@ -419,6 +421,13 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
             value = tmdbKey,
             onValueChange = { tmdbKey = it; settings.saveTmdbKey(it) },
             label = "TMDB_API_KEY",
+            icon = Icons.Default.Movie
+        )
+
+        TechTextField(
+            value = qwenSpaceUrl,
+            onValueChange = { qwenSpaceUrl = it; settings.saveQwenSpaceUrl(it) },
+            label = "QWEN_SPACE_URL (títulos y descripciones)",
             icon = Icons.Default.Movie
         )
 
@@ -1381,6 +1390,7 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
 
                                 val extension = oldName.substringAfterLast(".", "mp4")
                                 var tmdbId = extractTmdbId(oldName)
+                                var tituloQwen = ""
                                 if (tmdbId.isEmpty()) {
                                     val cleanedName = uploader.cleanMovieName(oldName)
                                     try {
@@ -1388,6 +1398,18 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                         consoleLogs.add("🎯 Identificada en TMDB: '$cleanedName' -> ID: $tmdbId")
                                     } catch (e: Exception) {
                                         consoleLogs.add("⚠️ TMDB Error para '$cleanedName': No identificada. (${e.message})")
+                                    }
+                                    if (tmdbId.isEmpty()) {
+                                        // Qwen (Space gratis): título limpio y reintento TMDB.
+                                        val analisis = QwenClient.analizar(settings.getQwenSpaceUrl(), oldName)
+                                        if (analisis != null) {
+                                            tituloQwen = analisis.titulo
+                                            consoleLogs.add("🤖 Qwen: '$oldName' -> '${analisis.titulo}'")
+                                            try {
+                                                tmdbId = uploader.fetchMovieIdFromTmdb(analisis.titulo)
+                                                consoleLogs.add("🎯 Identificada en TMDB con título Qwen -> ID: $tmdbId")
+                                            } catch (_: Exception) {}
+                                        }
                                     }
                                 }
 
@@ -1397,7 +1419,10 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                 }
 
                                 // Calcular metadatos nativos para Internet Archive
-                                val metadata = uploader.calculateMetadata(file.uri, tmdbId, extension)
+                                val metadata = uploader.calculateMetadata(
+                                    file.uri, tmdbId, extension, "",
+                                    if (tmdbId == "0") tituloQwen else ""
+                                )
 
                                 if (remoteFilesList.contains(metadata.newName)) {
                                     consoleLogs.add("✅ '${metadata.newName}' ya se encuentra publicada en Internet Archive. Omitido.")
