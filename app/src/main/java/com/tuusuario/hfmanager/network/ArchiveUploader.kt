@@ -175,7 +175,8 @@ class ArchiveUploader(
         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
         val newName = MovieNaming.fileName(tmdbId, sha256, extension, tituloOverride.ifEmpty { prefijoTitulo + originalName })
 
-        return@withContext FileMetadata(originalName, newName, calculatedSize, uploadUri)
+        // Igual que en HF: uploadUri solo para el temporal de faststart.
+        return@withContext FileMetadata(originalName, newName, calculatedSize, uploadUri.takeIf { it != uri })
     }
 
     suspend fun uploadFile(

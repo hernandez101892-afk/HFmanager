@@ -132,7 +132,10 @@ class HfLfsUploader(
         val newName = MovieNaming.hfPath(tmdbId, sha256, extension, tituloOverride.ifEmpty { prefijoTitulo + originalName })
 
         UploadTracker.addLog("PROCESS: Ruta y nombre de destino: $newName")
-        return@withContext FileMetadata(originalName, newName, calculatedSize, sha256, uploadUri)
+        // uploadUri solo si faststart creó un temporal; si es el uri original,
+        // null para que la subida use el uri que pase el llamador (puede haber
+        // renombrado el archivo y el uri viejo ya no existe en SAF).
+        return@withContext FileMetadata(originalName, newName, calculatedSize, sha256, uploadUri.takeIf { it != uri })
     }
 
     /**

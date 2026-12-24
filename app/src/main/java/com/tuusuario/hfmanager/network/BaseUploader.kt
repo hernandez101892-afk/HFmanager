@@ -1,6 +1,9 @@
 package com.tuusuario.hfmanager.network
 
+import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -17,6 +20,33 @@ object SharedHttp {
         .build()
 }
 
+
+/**
+ * Renombra un archivo SAF y devuelve el DocumentFile NUEVO.
+ * En SAF el uri viejo queda inválido tras renombrar (FileNotFoundException
+ * "Missing file for primary:..."), así que ningún flujo debe reusarlo.
+ * Devuelve: el archivo nuevo si renombró, el original si no renombró
+ * (sigue válido), o null si renombró pero no se pudo localizar el nuevo
+ * (el llamador debe abortar ese archivo, nunca usar el uri viejo).
+ */
+fun DocumentFile.renombrarSeguro(context: Context, carpetaPadre: DocumentFile?, nuevoNombre: String): DocumentFile? {
+    if (name == nuevoNombre) return this
+    // DocumentsContract.renameDocument devuelve directamente el uri nuevo.
+    try {
+        val nuevoUri = DocumentsContract.renameDocument(context.contentResolver, uri, nuevoNombre)
+        if (nuevoUri != null) {
+            DocumentFile.fromSingleUri(context, nuevoUri)?.let { if (it.exists()) return it }
+            carpetaPadre?.findFile(nuevoNombre)?.let { return it }
+            return null
+        }
+    } catch (_: Exception) {
+        // Algunos proveedores no soportan renameDocument: caer a renameTo.
+    }
+    if (!renameTo(nuevoNombre)) return this
+    return carpetaPadre?.findFile(nuevoNombre)
+        ?: carpetaPadre?.listFiles()?.firstOrNull { it.name == nuevoNombre }
+}
+
 abstract class BaseUploader(
     protected val tmdbApiKey: String,
     protected val client: OkHttpClient
@@ -29,11 +59,23 @@ abstract class BaseUploader(
         cleaned = cleaned.replace(RESOLUTION_REGEX, "")
         cleaned = cleaned.replace(P_REGEX, "")
         cleaned = cleaned.replace(K_REGEX, "")
-        cleaned = cleaned.replace("-", " ").replace("_", " ")
+        cleaned = cleaned.replace("-", " ").replace("_", " ").replace(".", " ")
         cleaned = cleaned.replace(YEAR_REGEX, "")
+        // Etiquetas de ripeo/calidad en cualquier posición (no son título).
+        cleaned = cleaned.replace(RELEASE_REGEX, " ")
         cleaned = cleaned.replace(SPACE_REGEX, " ").trim()
-        return cleaned
+        // Palabras de relleno SOLO al final ("... animado pelicula",
+        // "... completo latino"): en medio podrían ser parte del título.
+        var palabras = cleaned.split(" ").filter { it.isNotEmpty() }
+        while (palabras.size > 1 && sinAcentos(palabras.last().lowercase()) in RELLENO_FINAL) {
+            palabras = palabras.dropLast(1)
+        }
+        return palabras.joinToString(" ").trim()
     }
+
+    private fun sinAcentos(texto: String): String =
+        java.text.Normalizer.normalize(texto, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
 
     /**
      * Extrae el ID de TMDB del nombre del archivo si ya existe.
@@ -109,6 +151,13 @@ abstract class BaseUploader(
         private val K_REGEX = Regex("(?i)\\b\\d+k\\b")
         private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
         private val SPACE_REGEX = Regex("\\s+")
+        private val RELEASE_REGEX = Regex("(?i)\\b(web\\s?dl|webrip|bluray|blu\\s?ray|brrip|hdrip|dvdrip|bdrip|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|mp4|mkv|full\\s?hd|uhd|hdr|remux|proper|repack)\\b")
+        private val RELLENO_FINAL = setOf(
+            "pelicula", "movie", "film", "animado", "animada", "animacion",
+            "completo", "completa", "latino", "castellano", "espanol",
+            "subtitulado", "subtitulada", "doblado", "doblada", "audio",
+            "hd", "full", "online", "gratis", "descargar", "ver"
+        )
         private val TMDB_UNDERSCORE = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
         private val TMDB_BRACKET = java.util.regex.Pattern.compile("\\[tmdb-(\\d+)]", java.util.regex.Pattern.CASE_INSENSITIVE)
         private val TMDB_SIMPLE = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)

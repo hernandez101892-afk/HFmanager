@@ -46,6 +46,7 @@ import com.tuusuario.hfmanager.data.UploadTracker
 import com.tuusuario.hfmanager.service.TelegramBotService
 import com.tuusuario.hfmanager.network.ArchiveUploader
 import com.tuusuario.hfmanager.network.QwenClient
+import com.tuusuario.hfmanager.network.renombrarSeguro
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -1456,9 +1457,19 @@ fun PythonSyncTabContent(context: Context, settings: SettingsManager) {
                                     }
                                 }
 
-                                // Mismo nombre en local que en Hugging Face e Internet Archive
-                                if (oldName != metadata.newName && file.renameTo(metadata.newName)) {
-                                    consoleLogs.add("📱 Renombrado local: '$oldName' -> '${metadata.newName}'")
+                                // Mismo nombre en local que en Hugging Face e Internet Archive.
+                                // renombrarSeguro devuelve el uri nuevo; aquí ya se subió,
+                                // pero ningún flujo debe quedarse con el uri viejo.
+                                if (oldName != metadata.newName) {
+                                    val renombrado = file.renombrarSeguro(context, documentFile, metadata.newName)
+                                    when {
+                                        renombrado == null ->
+                                            consoleLogs.add("⚠️ Renombrado a '${metadata.newName}' sin poder localizar el archivo nuevo; corre la sincronización otra vez.")
+                                        renombrado.name == metadata.newName ->
+                                            consoleLogs.add("📱 Renombrado local: '$oldName' -> '${metadata.newName}'")
+                                        else ->
+                                            consoleLogs.add("⚠️ No se pudo renombrar '$oldName' en el celular.")
+                                    }
                                 }
                             }
 
