@@ -121,6 +121,14 @@ class SettingsManager(context: Context) {
     fun saveTelegramChatId(chatId: String) = prefs.edit { putString("TELEGRAM_CHAT_ID", cleanValue(chatId)) }
     fun getTelegramChatId(): String = cleanValue(prefs.getString("TELEGRAM_CHAT_ID", "") ?: "")
 
+    // Último update_id de Telegram ya procesado. Se guarda con commit
+    // síncrono: si la app muere justo después, al reiniciar el bot pide
+    // desde el siguiente y no reprocesa comandos viejos. -1 = nunca se
+    // ha registrado (primera vez): el bot descarta lo anterior al arranque.
+    fun saveTelegramLastUpdateId(updateId: Long) =
+        prefs.edit(commit = true) { putLong("TELEGRAM_LAST_UPDATE_ID", updateId) }
+    fun getTelegramLastUpdateId(): Long = prefs.getLong("TELEGRAM_LAST_UPDATE_ID", -1L)
+
     fun saveTargetFolderUri(uriString: String) = prefs.edit { putString("TARGET_FOLDER_URI", uriString) }
     fun getTargetFolderUri(): String = prefs.getString("TARGET_FOLDER_URI", "") ?: ""
 

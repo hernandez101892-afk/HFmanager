@@ -123,7 +123,7 @@ class TelegramBotService : Service() {
     private var archiveUploader: ArchiveUploader? = null
 
     private var isBotRunning = false
-    private var lastUpdateId = 0
+    private var lastUpdateId = -1L // se carga de Ajustes al arrancar el polling
 
     // ⚙️ OkHttpClient para Telegram con tiempos de espera ampliados (120s) y reintentos automatizados
     private val client = com.tuusuario.hfmanager.network.SharedHttp.client.newBuilder()
@@ -292,11 +292,42 @@ class TelegramBotService : Service() {
         updateNotification("Bot escuchando comandos en Telegram...")
         UploadTracker.addLog("SYSTEM: Conexión establecida. Escuchando comandos en Telegram...")
 
-        val pending = getSharedPreferences("hfmanager_pending", MODE_PRIVATE).getString("pending_command", null)
+        val pendingPrefs = getSharedPreferences("hfmanager_pending", MODE_PRIVATE)
+        val pending = pendingPrefs.getString("pending_command", null)
         if (pending != null) {
             sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido. Quedó pendiente: `$pending`\nToca Sincronizar/Reparar para reanudar (lo ya subido se omite solo).", withMenu = true)
+            // Avisado una vez: limpiar para que no salga el pendiente
+            // fantasma en cada arranque.
+            pendingPrefs.edit().remove("pending_command").apply()
         } else {
             sendTelegramMessage(settings.getTelegramChatId(), "🤖 Bot encendido en tu celular.\nToca un botón:", withMenu = true)
+        }
+
+        // Offset persistido: seguir donde quedó, sin reprocesar comandos
+        // ya atendidos antes de un reinicio.
+        lastUpdateId = settings.getTelegramLastUpdateId()
+        if (lastUpdateId < 0) {
+            // Primera vez con offset (instalación nueva o actualización a
+            // 1.12): saltar todo lo que Telegram tenga guardado de antes
+            // para no ejecutar comandos viejos al encender.
+            while (isBotRunning && lastUpdateId < 0) {
+                try {
+                    val primeUrl = "https://api.telegram.org/bot$botToken/getUpdates?offset=-1&timeout=0"
+                    client.newCall(Request.Builder().url(primeUrl).build()).execute().use { response ->
+                        val body = response.body?.string()
+                        if (response.isSuccessful && body != null) {
+                            val result = JSONObject(body).optJSONArray("result")
+                            lastUpdateId = if (result != null && result.length() > 0)
+                                result.getJSONObject(result.length() - 1).getLong("update_id") else 0L
+                            settings.saveTelegramLastUpdateId(lastUpdateId)
+                            UploadTracker.addLog("SYSTEM: Offset de Telegram inicializado en $lastUpdateId; comandos anteriores al arranque descartados.")
+                        }
+                    }
+                } catch (e: Exception) {
+                    UploadTracker.addLog("BOT_NETWORK_WARN: No se pudo inicializar el offset de Telegram: ${e.message}")
+                }
+                if (lastUpdateId < 0) delay(5000)
+            }
         }
 
         while (isBotRunning) {
@@ -328,31 +359,55 @@ class TelegramBotService : Service() {
         val result = json.getJSONArray("result")
         for (i in 0 until result.length()) {
             val update = result.getJSONObject(i)
-            lastUpdateId = update.getInt("update_id")
+            val updateId = update.getLong("update_id")
+            // Ya procesado antes de un reinicio: no repetirlo.
+            if (updateId <= lastUpdateId) continue
 
             if (update.has("callback_query")) {
                 val callback = update.getJSONObject("callback_query")
-                val chatId = callback.getJSONObject("message").getJSONObject("chat").getLong("id").toString()
+                val callbackChat = callback.optJSONObject("message")?.optJSONObject("chat")
                 val data = callback.optString("data", "")
                 answerCallbackQuery(callback.getString("id"))
-                if (data.isNotEmpty()) handleTelegramCommand(chatId, data)
+                if (callbackChat != null && data.isNotEmpty()) {
+                    handleTelegramCommand(callbackChat.getLong("id").toString(), data)
+                }
             }
 
             if (update.has("message")) {
                 val message = update.getJSONObject("message")
                 val chatId = message.getJSONObject("chat").getLong("id").toString()
-
-                // Guardar Chat ID para notificaciones automáticas si no está guardado
-                if (settings.getTelegramChatId().isEmpty()) {
-                    settings.saveTelegramChatId(chatId)
-                }
-
                 if (message.has("text")) {
                     val text = message.getString("text")
                     handleTelegramCommand(chatId, text)
                 }
             }
+
+            // Avanzar y persistir el offset solo después de procesar.
+            lastUpdateId = updateId
+            settings.saveTelegramLastUpdateId(updateId)
         }
+    }
+
+    /**
+     * Cerradura del bot: solo el chat guardado en Ajustes puede comandar.
+     * Si no hay ninguno guardado, el primer chat que escriba queda
+     * registrado como el único autorizado (con aviso). Un chat distinto
+     * se rechaza y queda en la terminal. chatId vacío = comando interno
+     * desde la propia app (panel de botones), siempre permitido.
+     */
+    private fun chatAutorizado(chatId: String): Boolean {
+        if (chatId.isEmpty()) return true
+        val autorizado = settings.getTelegramChatId()
+        if (autorizado.isEmpty()) {
+            settings.saveTelegramChatId(chatId)
+            UploadTracker.addLog("TELEGRAM: Chat $chatId registrado como único autorizado del bot.")
+            sendTelegramMessage(chatId, "🔐 Este chat quedó registrado como el único que puede comandar el bot.\nSi algún día cambias de cuenta, borra el TELEGRAM_USER_CHAT_ID en Ajustes de la app y escribe de nuevo.")
+            return true
+        }
+        if (chatId == autorizado) return true
+        UploadTracker.addLog("TELEGRAM: Comando ignorado de chat NO autorizado $chatId.")
+        sendTelegramMessage(chatId, "⛔ Este bot es privado.")
+        return false
     }
 
     /**
@@ -361,6 +416,7 @@ class TelegramBotService : Service() {
     private fun handleTelegramCommand(chatId: String, text: String) {
         val trimmedText = text.trim()
         if (trimmedText.isEmpty()) return
+        if (!chatAutorizado(chatId)) return
         
         val args = trimmedText.split(Regex("\\s+"))
         val command = if (args[0].lowercase().contains("@")) {
@@ -494,6 +550,7 @@ class TelegramBotService : Service() {
             }
 
             "/cancel" -> {
+                getSharedPreferences("hfmanager_pending", MODE_PRIVATE).edit().remove("pending_command").apply()
                 val state = UploadTracker.currentState.value
                 if (state is UploadTracker.UploadState.Uploading || state is UploadTracker.UploadState.Processing) {
                     UploadTracker.triggerCancellation()

@@ -414,8 +414,14 @@ fun ConfigTabContent(context: Context, settings: SettingsManager) {
         TechTextField(
             value = telegramChatId,
             onValueChange = { telegramChatId = it; settings.saveTelegramChatId(it) },
-            label = "TELEGRAM_USER_CHAT_ID",
+            label = "TELEGRAM_USER_CHAT_ID (único chat autorizado)",
             icon = Icons.Default.Person
+        )
+
+        Text(
+            text = "🔐 Solo este chat puede comandar el bot; cualquier otro se rechaza. Si lo dejas vacío, el primer chat que escriba al bot queda registrado. Para cambiar de chat, borra el número y escribe al bot desde el chat nuevo.",
+            color = CyberTextLight.copy(alpha = 0.7f),
+            fontSize = 12.sp
         )
 
         TechTextField(
