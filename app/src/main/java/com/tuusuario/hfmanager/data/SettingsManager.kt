@@ -149,4 +149,10 @@ class SettingsManager(context: Context) {
 
     fun saveHfBackupRepo(repo: String) = prefs.edit { putString("HF_BACKUP_REPO", cleanValue(repo)) }
     fun getHfBackupRepo(): String = cleanValue(prefs.getString("HF_BACKUP_REPO", "") ?: "")
+
+    // --- QWEN (Space gratis de títulos y descripciones) ---
+    fun saveQwenSpaceUrl(url: String) = prefs.edit { putString("QWEN_SPACE_URL", cleanValue(url)) }
+    fun getQwenSpaceUrl(): String =
+        cleanValue(prefs.getString("QWEN_SPACE_URL", "") ?: "")
+            .ifEmpty { "https://hachetv-hfmanagerqwen.hf.space" }
 }
