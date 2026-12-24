@@ -25,6 +25,7 @@ import com.tuusuario.hfmanager.data.UploadTracker
 import com.tuusuario.hfmanager.network.HfLfsUploader
 import com.tuusuario.hfmanager.network.ArchiveUploader
 import com.tuusuario.hfmanager.network.QwenClient
+import com.tuusuario.hfmanager.network.renombrarSeguro
 
 private val TMDB_UNDERSCORE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
 private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
@@ -838,7 +839,8 @@ class TelegramBotService : Service() {
                                                     if (localTargetFile != null) {
                                                         val oldLocalName = localTargetFile.name ?: ""
                                                         val newLocalName = oldLocalName.replace("tmdb_${idIncorrecto}_", "tmdb_${idCorrecto}_")
-                                                        if (localTargetFile.renameTo(newLocalName)) {
+                                                        val renombradoLocal = localTargetFile.renombrarSeguro(applicationContext, documentFileLocal, newLocalName)
+                                                        if (renombradoLocal != null && renombradoLocal.name == newLocalName) {
                                                             sendTelegramMessage(chatId, "📱 *¡Sincronización Local Completa!*\n" +
                                                                     "También renombré físicamente el archivo de tu celular a:\n" +
                                                                     "`$newLocalName` ✓")
@@ -969,6 +971,7 @@ class TelegramBotService : Service() {
 
                                 // Usar extractor inteligente multidiseño
                                 var tmdbId = extractTmdbId(oldName)
+                                var tituloQwen = ""
                                 if (tmdbId.isEmpty()) {
                                     // Es un archivo raw. Lo limpiamos y buscamos en TMDB
                                     val cleanedName = getUploader().cleanMovieName(oldName)
@@ -977,19 +980,41 @@ class TelegramBotService : Service() {
                                     } catch (e: Exception) {
                                         UploadTracker.addLog("PROCESS_WARN: No se pudo identificar '$cleanedName' en TMDB: ${e.message}")
                                     }
+                                    if (tmdbId.isEmpty()) {
+                                        // Qwen igual que en /sync: título limpio y reintento TMDB.
+                                        val analisis = QwenClient.analizar(settings.getQwenSpaceUrl(), oldName)
+                                        if (analisis != null) {
+                                            tituloQwen = analisis.titulo
+                                            UploadTracker.addLog("QWEN '$oldName' -> '${analisis.titulo}' (${analisis.tipo}${analisis.anio?.let { ", $it" } ?: ""})")
+                                            try {
+                                                tmdbId = getUploader().fetchMovieIdFromTmdb(analisis.titulo)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
                                 }
 
                                 if (tmdbId.isEmpty()) tmdbId = "0" // Sin TMDB: sube con nombre de hash y título
 
-                                // Calcular metadatos
-                                val metadata = getUploader().calculateMetadata(file.uri, tmdbId, extension)
+                                // Calcular metadatos (sin TMDB, con el título de Qwen)
+                                val metadata = getUploader().calculateMetadata(
+                                    file.uri, tmdbId, extension, "",
+                                    if (tmdbId == "0") tituloQwen else ""
+                                )
 
-                                // Si el archivo local no tenía el nombre correcto, renombrarlo físicamente
+                                // Renombrar físicamente y quedarnos con el uri NUEVO:
+                                // el viejo deja de existir en SAF y subir con él da
+                                // FileNotFoundException "Missing file for primary:...".
                                 val localNewName = metadata.newName.substringAfterLast("/")
-                                if (oldName != localNewName) {
-                                    file.renameTo(localNewName)
-                                    UploadTracker.addLog("PROCESS: Renombrado físico local: '$oldName' -> '$localNewName'")
-                                }
+                                val archivoActual = if (oldName != localNewName) {
+                                    val renombrado = file.renombrarSeguro(applicationContext, documentFile, localNewName)
+                                        ?: throw IOException("Renombré '$oldName' a '$localNewName' pero no pude localizar el archivo nuevo; no subo con el uri viejo. Corre /repair otra vez.")
+                                    if (renombrado.name == localNewName) {
+                                        UploadTracker.addLog("PROCESS: Renombrado físico local: '$oldName' -> '$localNewName'")
+                                    } else {
+                                        UploadTracker.addLog("PROCESS_WARN: No se pudo renombrar '$oldName'; sigo con el nombre actual.")
+                                    }
+                                    renombrado
+                                } else file
 
                                 // Verificar si ya existe en Hugging Face (metadata.newName ya contiene "videos/")
                                 val remoteExpectedPath = metadata.newName
@@ -1002,7 +1027,7 @@ class TelegramBotService : Service() {
                                     val commitResult = getUploader().uploadLfsFile(
                                         repoId = repoId,
                                         repoType = repoType,
-                                        uri = file.uri,
+                                        uri = archivoActual.uri,
                                         metadata = metadata
                                     )
                                     repairedCount++
@@ -1215,14 +1240,13 @@ class TelegramBotService : Service() {
                                 // Renombrado local fisico si es necesario
                                 val localNewName = hfMetadata.newName.substringAfterLast("/")
                                 val finalFile = if (oldName != localNewName) {
-                                    if (file.renameTo(localNewName)) {
+                                    val renombrado = file.renombrarSeguro(applicationContext, documentFile, localNewName)
+                                        ?: throw IOException("Renombré '$oldName' a '$localNewName' pero no pude localizar el archivo nuevo; no subo con el uri viejo. Corre /sync otra vez.")
+                                    if (renombrado.name == localNewName) {
                                         renamedCount++
                                         UploadTracker.addLog("PROCESS: Renombrado local: '$oldName' -> '$localNewName'")
-                                        val found = documentFile.findFile(localNewName)
-                                        found ?: file
-                                    } else {
-                                        file
                                     }
+                                    renombrado
                                 } else {
                                     file
                                 }
@@ -2153,6 +2177,7 @@ class TelegramBotService : Service() {
         }
 
         // Si sigue vacío (porque se buscó por palabra clave local o no se pasó nada)
+        var tituloQwen = ""
         if (tmdbId.isEmpty()) {
             sendTelegramMessage(chatId, "🧼 Limpiando el nombre del archivo original para buscar en TMDB...")
             val cleanedName = getArchiveUploader().cleanMovieName(originalName)
@@ -2163,15 +2188,23 @@ class TelegramBotService : Service() {
                 tmdbId = getArchiveUploader().fetchMovieIdFromTmdb(cleanedName)
                 sendTelegramMessage(chatId, "🎯 Película identificada con éxito.\nID obtenido de TMDB: `$tmdbId`")
             } catch (e: Exception) {
-                sendTelegramMessage(
-                    chatId,
-                    "❌ Error de TMDB: ${e.message}\n" +
-                            "No logramos identificar la película automáticamente a partir del nombre limpio. " +
-                            "Por favor, renombra el archivo para que sea más claro o sube usando el ID manual:\n" +
-                            "`/upload $ext <id_tmdb>`"
-                )
-                UploadTracker.updateState(UploadTracker.UploadState.Error(originalName, "Error de búsqueda en TMDB: ${e.message}"))
-                return
+                // Qwen igual que en /sync y /repair antes de rendirse.
+                val analisis = QwenClient.analizar(settings.getQwenSpaceUrl(), originalName)
+                if (analisis != null) {
+                    tituloQwen = analisis.titulo
+                    UploadTracker.addLog("QWEN '$originalName' -> '${analisis.titulo}' (${analisis.tipo})")
+                    try {
+                        tmdbId = getArchiveUploader().fetchMovieIdFromTmdb(analisis.titulo)
+                        sendTelegramMessage(chatId, "🎯 Identificada con título Qwen `${analisis.titulo}`.\nID obtenido de TMDB: `$tmdbId`")
+                    } catch (_: Exception) {}
+                }
+                if (tmdbId.isEmpty()) {
+                    // Sin TMDB ya no aborta: sube como sin_tmdb_<hash>_<título Qwen>,
+                    // igual que /sync. Si Qwen tampoco respondió, título limpio local.
+                    tmdbId = "0"
+                    if (tituloQwen.isEmpty()) tituloQwen = cleanedName
+                    sendTelegramMessage(chatId, "ℹ️ Sin ficha TMDB: sube como `sin_tmdb` con título `$tituloQwen`. Si tienes el ID, puedes corregir con `/rename`.")
+                }
             }
         }
 
@@ -2180,35 +2213,34 @@ class TelegramBotService : Service() {
         var progressMessageId: Int? = null
         try {
             // 1. Calcular metadatos para Internet Archive e iniciar proceso de renombrado
-            val iaMetadata = getArchiveUploader().calculateMetadata(targetFile.uri, tmdbId, ext)
+            val iaMetadata = getArchiveUploader().calculateMetadata(
+                targetFile.uri, tmdbId, ext, "",
+                if (tmdbId == "0") tituloQwen else ""
+            )
 
             // ------------------ RENOMBRADO LOCAL FÍSICO ------------------
-            val cleanExtension = if (ext.startsWith(".")) ext else ".$ext"
 
             // Calculamos SHA-256 e info de Hugging Face para el renombrado local y respaldo posterior
-            val hfMetadata = getUploader().calculateMetadata(targetFile.uri, tmdbId, ext)
-            val shortHash = hfMetadata.sha256.take(8)
-            val localNewName = "tmdb_${tmdbId}_$shortHash$cleanExtension"
+            val hfMetadata = getUploader().calculateMetadata(
+                targetFile.uri, tmdbId, ext, "",
+                if (tmdbId == "0") tituloQwen else ""
+            )
+            // Nombre local = mismo nombre que en las nubes (tmdb_ o sin_tmdb_).
+            val localNewName = hfMetadata.newName.substringAfterLast("/")
 
             val finalLocalFile = if (targetFile.name == localNewName) {
                 UploadTracker.addLog("PROCESS: El archivo local ya se encuentra renombrado de forma correcta: '$localNewName'")
                 targetFile
             } else {
                 UploadTracker.addLog("PROCESS: Renombrando físicamente en el celular de '${targetFile.name}' a '$localNewName'...")
-                val renameSuccess = targetFile.renameTo(localNewName)
-                if (renameSuccess) {
-                    val found = documentFile.findFile(localNewName)
-                    if (found != null) {
-                        UploadTracker.addLog("PROCESS: ¡Renombrado local exitoso! El archivo local físico ahora es: '${found.name}'")
-                        found
-                    } else {
-                        UploadTracker.addLog("PROCESS_WARN: El renombrado local reportó éxito, pero no se pudo hallar el archivo usando findFile. Usando referencia original.")
-                        targetFile
-                    }
+                val renombrado = targetFile.renombrarSeguro(applicationContext, documentFile, localNewName)
+                    ?: throw IOException("Renombré a '$localNewName' pero no pude localizar el archivo nuevo; no subo con el uri viejo. Corre /upload otra vez.")
+                if (renombrado.name == localNewName) {
+                    UploadTracker.addLog("PROCESS: ¡Renombrado local exitoso! El archivo local físico ahora es: '${renombrado.name}'")
                 } else {
-                    UploadTracker.addLog("PROCESS_WARN: No se pudo renombrar el archivo local físicamente. Puede deberse a restricciones de Scoped Storage. Continuando con la referencia original.")
-                    targetFile
+                    UploadTracker.addLog("PROCESS_WARN: No se pudo renombrar el archivo local físicamente. Puede deberse a restricciones de Scoped Storage. Continuando con el nombre actual.")
                 }
+                renombrado
             }
             // -------------------------------------------------------------
 
