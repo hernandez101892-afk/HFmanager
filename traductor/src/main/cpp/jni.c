@@ -7,6 +7,7 @@
  * @JvmStatic: la firma es Java_..._WhisperLib_<metodo>, sin $Companion). */
 #include <jni.h>
 #include <android/log.h>
+#include <math.h>
 #include <string.h>
 #include "whisper.h"
 
@@ -106,6 +107,42 @@ Java_com_tuusuario_traductorlive_WhisperLib_getSegmentNoSpeechProb(
     UNUSED(thiz);
     return whisper_full_get_segment_no_speech_prob(
         (struct whisper_context *) context_ptr, index);
+}
+
+/* Logprob promedio de los tokens de texto del segmento: el segmento
+ * inventado sobre musica suele venir con confianza baja aunque su
+ * no_speech_prob no pase el umbral. Se calcula de p por token para no
+ * depender de campos nuevos de whisper_token_data. */
+JNIEXPORT jfloat JNICALL
+Java_com_tuusuario_traductorlive_WhisperLib_getSegmentAvgLogprob(
+        JNIEnv *env, jobject thiz, jlong context_ptr, jint index) {
+    UNUSED(env);
+    UNUSED(thiz);
+    struct whisper_context *context = (struct whisper_context *) context_ptr;
+    const int n_tokens = whisper_full_n_tokens(context, index);
+    const whisper_token eot = whisper_token_eot(context);
+    double suma = 0.0;
+    int cuenta = 0;
+    for (int i = 0; i < n_tokens; i++) {
+        if (whisper_full_get_token_id(context, index, i) >= eot) continue;
+        float p = whisper_full_get_token_p(context, index, i);
+        if (p < 1e-6f) p = 1e-6f;
+        suma += log((double) p);
+        cuenta++;
+    }
+    return cuenta == 0 ? 0.0f : (jfloat) (suma / cuenta);
+}
+
+/* Idioma detectado: con musica Whisper «detecta» idiomas raros; eso
+ * delata la alucinacion antes de mostrarla. */
+JNIEXPORT jstring JNICALL
+Java_com_tuusuario_traductorlive_WhisperLib_getDetectedLanguage(
+        JNIEnv *env, jobject thiz, jlong context_ptr) {
+    UNUSED(thiz);
+    struct whisper_context *context = (struct whisper_context *) context_ptr;
+    const int lang_id = whisper_full_lang_id(context);
+    const char *lang = lang_id >= 0 ? whisper_lang_str(lang_id) : NULL;
+    return (*env)->NewStringUTF(env, lang ? lang : "");
 }
 
 JNIEXPORT jstring JNICALL
