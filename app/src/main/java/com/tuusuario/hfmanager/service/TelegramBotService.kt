@@ -24,6 +24,7 @@ import com.tuusuario.hfmanager.data.SettingsManager
 import com.tuusuario.hfmanager.data.UploadTracker
 import com.tuusuario.hfmanager.network.HfLfsUploader
 import com.tuusuario.hfmanager.network.ArchiveUploader
+import com.tuusuario.hfmanager.network.QwenClient
 
 private val TMDB_UNDERSCORE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)_", java.util.regex.Pattern.CASE_INSENSITIVE)
 private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
@@ -1153,11 +1154,25 @@ class TelegramBotService : Service() {
 
                             try {
                                 var tmdbId = extractTmdbId(oldName)
+                                var tituloQwen = ""
                                 if (tmdbId.isEmpty() && !esCapitulo) {
                                     val cleanedName = getArchiveUploader().cleanMovieName(oldName)
                                     try {
                                         tmdbId = getArchiveUploader().fetchMovieIdFromTmdb(cleanedName)
                                     } catch (_: Exception) {}
+                                    if (tmdbId.isEmpty()) {
+                                        // Qwen (Space gratis): título limpio del nombre
+                                        // sucio y segundo intento en TMDB con ese título.
+                                        // Si el Space no responde, sigue como antes.
+                                        val analisis = QwenClient.analizar(settings.getQwenSpaceUrl(), oldName)
+                                        if (analisis != null) {
+                                            tituloQwen = analisis.titulo
+                                            UploadTracker.addLog("QWEN '$oldName' -> '${analisis.titulo}' (${analisis.tipo}${analisis.anio?.let { ", $it" } ?: ""})")
+                                            try {
+                                                tmdbId = getArchiveUploader().fetchMovieIdFromTmdb(analisis.titulo)
+                                            } catch (_: Exception) {}
+                                        }
+                                    }
                                 }
 
                                 if (tmdbId.isEmpty()) tmdbId = "0" // Sin TMDB: sube con nombre de hash y título
@@ -1188,6 +1203,11 @@ class TelegramBotService : Service() {
                                         }
                                         break
                                     }
+                                }
+                                // Sin TMDB pero con título de Qwen: el archivo se
+                                // nombra sin_tmdb_<hash>_<título limpio> en las 3 partes.
+                                if (tituloCapitulo.isEmpty() && tmdbId == "0" && tituloQwen.isNotEmpty()) {
+                                    tituloCapitulo = tituloQwen
                                 }
                                 val iaMetadata = getArchiveUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo, tituloCapitulo)
                                 val hfMetadata = getUploader().calculateMetadata(file.uri, tmdbId, extArchivo, prefijo, tituloCapitulo)
@@ -1506,10 +1526,25 @@ class TelegramBotService : Service() {
                                     overview = "Drama corto de GoodShort. Luis, rechazado por la familia López y acusado de copiar a Julián, lucha por limpiar su nombre y demostrar su talento en una competencia académica clave."
                                     genreGroup = "Drama corto"
                                 }
+                                // Qwen (Space gratis): descripción en español y
+                                // géneros cuando TMDB/AniList no dieron ficha.
+                                // Si no responde, queda el texto genérico de antes.
+                                if (overview.startsWith("Sin ficha") || overview.startsWith("Capítulo")) {
+                                    val analisis = QwenClient.analizar(settings.getQwenSpaceUrl(), movieTitle)
+                                    if (analisis != null) {
+                                        if (analisis.descripcion.isNotEmpty()) overview = analisis.descripcion
+                                        if (genreGroup == "Sin TMDB" && analisis.generos.isNotEmpty()) {
+                                            genreGroup = analisis.generos.take(2).joinToString(" / ")
+                                        }
+                                        if (year.isEmpty() && analisis.anio != null) year = " (${analisis.anio})"
+                                    }
+                                }
                                 val foundPoster = if (posterUrl.isEmpty()) searchPosterUrl(movieTitle) else ""
                                 if (foundPoster.isNotEmpty()) {
                                     posterUrl = foundPoster
-                                    overview = "Sin ficha TMDB. Póster buscado automáticamente en la web."
+                                    if (overview.startsWith("Sin ficha") || overview.startsWith("Capítulo")) {
+                                        overview = "Sin ficha TMDB. Póster buscado automáticamente en la web."
+                                    }
                                 } else entry.iaFile?.let { ia ->
                                     val base = ia.substringBeforeLast(".")
                                     posterUrl = "https://archive.org/download/$iaItemId/$iaItemId.thumbs/${Uri.encode(base + "_000001.jpg")}"
