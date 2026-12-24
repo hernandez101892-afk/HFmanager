@@ -159,46 +159,31 @@ object WhisperEngine {
         val hilos = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
         val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, false)
         if (rc != 0) throw IllegalStateException("Whisper falló en este pedazo (código $rc)")
+        // Idioma imposible: en auto los LIVE de Carlos son mandarín o
+        // inglés; si Whisper «detecta» otro idioma, casi seguro es música
+        // o ruido disfrazado de frase. (Si Carlos fijó idioma, ya va forzado.)
+        if (idioma == "auto") {
+            val detectado = WhisperLib.getDetectedLanguage(contextPtr)
+            if (detectado.isNotEmpty() && detectado !in setOf("zh", "en", "es")) {
+                Log.i("TraductorWhisper", "Pedazo descartado: idioma detectado $detectado")
+                return ""
+            }
+        }
         val partes = mutableListOf<String>()
         for (i in 0 until WhisperLib.getTextSegmentCount(contextPtr)) {
             // Segmento que Whisper cree que no es voz: casi seguro música.
+            // Mismo umbral que el Space (0.6): antes el Space usaba 0.75.
             if (WhisperLib.getSegmentNoSpeechProb(contextPtr, i) > 0.6f) continue
+            // Confianza baja aunque no_speech no pase el umbral: inventado.
+            val avgLogprob = WhisperLib.getSegmentAvgLogprob(contextPtr, i)
+            if (avgLogprob != 0f && avgLogprob < -1.0f) continue
             val texto = WhisperLib.getTextSegment(contextPtr, i).trim()
-            if (texto.isNotEmpty() &&
-                (partes.isEmpty() || !partes.last().equals(texto, ignoreCase = true))
-            ) {
+            if (texto.isEmpty() || FiltroAlucinacion.esAlucinacion(texto)) continue
+            if (partes.isEmpty() || !partes.last().equals(texto, ignoreCase = true)) {
                 partes.add(texto)
             }
         }
         val resultado = partes.joinToString(" ").trim()
-        return if (esAlucinacion(resultado)) "" else resultado
+        return if (FiltroAlucinacion.esAlucinacion(resultado)) "" else resultado
     }
-}
-
-/**
- * Whisper con música alucina: «Ooooo…», una palabra repetida o frases
- * de relleno. Eso no es traducción: se descarta y la burbuja dice
- * «sin voz en este pedazo» en vez de mostrar basura.
- */
-private fun esAlucinacion(texto: String): Boolean {
-    val limpio = texto.trim().lowercase()
-    if (limpio.isEmpty()) return true
-    val sinEspacios = limpio.replace(Regex("\\s+"), "")
-    // Un solo carácter dominando: Ooooo…, aaaaa, ……
-    val masComun = sinEspacios.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
-    if (sinEspacios.length >= 8 && masComun.toFloat() / sinEspacios.length > 0.5f) return true
-    // Muy pocos caracteres distintos para lo largo que es
-    if (sinEspacios.length >= 20 && sinEspacios.toSet().size <= 3) return true
-    // Una palabra repetida
-    val palabras = limpio.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (palabras.size >= 4 && palabras.toSet().size == 1) return true
-    if (palabras.size >= 6 && palabras.toSet().size.toFloat() / palabras.size < 0.3f) return true
-    // Frases típicas de alucinación cuando no hay voz
-    val rellenos = setOf(
-        "thank you", "thank you.", "thanks for watching", "thanks for watching.",
-        "you", "bye", "bye.", "okay", "ok", "hmm", "uh", "um", "ah", "oh",
-        "gracias", "gracias.", "subtitulos", "music", "[music]", "(music)"
-    )
-    if (limpio in rellenos) return true
-    return false
 }

@@ -54,6 +54,7 @@ class SubtitulosService : Service() {
     private var botonPausa: Button? = null
     private var windowManager: WindowManager? = null
     @Volatile private var ultimoSubtitulo: String = "…"
+    @Volatile private var ultimoSubtituloMs: Long = 0L
     private var chunksEnSilencio = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -259,9 +260,45 @@ class SubtitulosService : Service() {
                 }
             }
             ultimoSubtitulo = texto
+            ultimoSubtituloMs = System.currentTimeMillis()
             subtituloView?.text = texto
             if (!pausado.get()) estadoView?.text = estado
         }
+    }
+
+    /** Solo cambia la línea de estado; NO revive el subtítulo viejo. */
+    private fun mostrarEstado(estado: String) {
+        main.post {
+            subtituloView?.text = ultimoSubtitulo
+            if (!pausado.get()) estadoView?.text = estado
+        }
+    }
+
+    /**
+     * El subtítulo caduca: sin voz nueva en 8 s se borra. Antes el último
+     * subtítulo se quedaba pegado junto al aviso «No se escucha audio» y
+     * parecía que Whisper seguía inventando en silencio.
+     */
+    private fun caducarSiViejo() {
+        if (ultimoSubtitulo != "…" &&
+            System.currentTimeMillis() - ultimoSubtituloMs > 8_000
+        ) {
+            ultimoSubtitulo = "…"
+        }
+    }
+
+    /**
+     * Última capa antes de la burbuja, igual en ambos modos: filtro de
+     * alucinación sobre el texto final, fuera el solape con el subtítulo
+     * anterior y fuera el mismo subtítulo repetido (eco/replay).
+     * Devuelve "" si no hay nada nuevo que mostrar.
+     */
+    private fun filtrarFinal(texto: String): String {
+        if (texto.isBlank() || FiltroAlucinacion.esAlucinacion(texto)) return ""
+        val sinSolape = FiltroAlucinacion.quitarSolape(ultimoSubtitulo, texto)
+        if (sinSolape.isBlank() || FiltroAlucinacion.esAlucinacion(sinSolape)) return ""
+        if (FiltroAlucinacion.esRepetido(ultimoSubtitulo, sinSolape)) return ""
+        return sinSolape
     }
 
     private fun capturar() {
@@ -293,6 +330,11 @@ class SubtitulosService : Service() {
         rec.startRecording()
 
         val bytesPorChunk = SAMPLE_RATE * 2 * CHUNK_SECONDS
+        // Solape de 0.75 s con el pedazo anterior: cortar justo a mitad de
+        // palabra hace que Whisper complete inventando. El texto repetido
+        // por el solape se quita en filtrarFinal().
+        val bytesSolape = SAMPLE_RATE * 2 * 3 / 4
+        var colaAnterior = ByteArray(0)
         val buffer = ByteArray(4096)
         var acumulado = ByteArrayOutputStream()
 
@@ -301,8 +343,12 @@ class SubtitulosService : Service() {
             if (leidos > 0) {
                 acumulado.write(buffer, 0, leidos)
                 if (acumulado.size() >= bytesPorChunk) {
-                    val chunk = acumulado.toByteArray()
+                    val crudo = acumulado.toByteArray()
                     acumulado = ByteArrayOutputStream()
+                    val chunk = colaAnterior + crudo
+                    colaAnterior = crudo.copyOfRange(
+                        maxOf(0, crudo.size - bytesSolape), crudo.size
+                    )
                     // Si la petición anterior sigue en curso, se salta este
                     // pedazo para no acumular retraso.
                     if (ocupado.compareAndSet(false, true)) {
@@ -329,13 +375,14 @@ class SubtitulosService : Service() {
 
     private fun procesar(pcm: ByteArray) {
         if (pausado.get()) return
+        caducarSiViejo()
         // Diagnóstico de silencio: si TikTok bloquea la captura o el volumen
-        // está en cero, la burbuja lo dice en vez de quedarse muda.
+        // está en cero, la burbuja lo dice en vez de quedarse muda. El
+        // subtítulo viejo ya caducó arriba: no se muestra como si fuera nuevo.
         if (rms(pcm) < 300.0) {
             chunksEnSilencio++
             if (chunksEnSilencio >= 3) {
-                mostrarOverlay(
-                    ultimoSubtitulo,
+                mostrarEstado(
                     "No se escucha audio: sube el volumen o TikTok bloquea la captura"
                 )
             }
@@ -353,39 +400,53 @@ class SubtitulosService : Service() {
                 i += 2
             }
             val voz = PuertaEspectral.quitarMusica(audio)
+            // VAD tras la puerta: si solo quedó residuo de música/ruido, ni
+            // se llama a Whisper. Esa llamada sobre nada es la que inventa.
+            if (!PuertaEspectral.hayVoz(voz)) {
+                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+                return
+            }
             // Modo rápido en línea: tu Space gratis (Whisper small en CPU,
             // sin cuotas) responde en segundos. Si falla, cae al celular.
             if (Prefs.modo(this) == "online") {
                 try {
-                    mostrarOverlay(ultimoSubtitulo, "Traduciendo en línea…")
+                    mostrarEstado("Traduciendo en línea…")
                     val es = HfClient(Prefs.SPACE_URL).traducirAudio(
                         wavDesdeFloat(voz), Prefs.idioma(this)
                     )
-                    if (es.isBlank()) {
-                        mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
+                    // El filtro final también aquí: antes el modo en línea
+                    // mostraba lo que devolviera el Space sin revisar.
+                    val limpio = filtrarFinal(es)
+                    if (limpio.isBlank()) {
+                        mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
                     } else {
-                        mostrarOverlay(es, "Escuchando…")
+                        mostrarOverlay(limpio, "Escuchando…")
                     }
                     return
                 } catch (e: Exception) {
-                    mostrarOverlay(ultimoSubtitulo, "En línea falló, uso tu celular…")
+                    mostrarEstado("En línea falló, uso tu celular…")
                 }
             }
             if (!WhisperEngine.modeloDescargado(this)) {
-                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… 0%")
+                mostrarEstado("Descargando Whisper a tu celular… 0%")
             }
             WhisperEngine.cargar(this) { porcentaje ->
-                mostrarOverlay(ultimoSubtitulo, "Descargando Whisper a tu celular… $porcentaje%")
+                mostrarEstado("Descargando Whisper a tu celular… $porcentaje%")
             }
-            mostrarOverlay(ultimoSubtitulo, "Traduciendo en tu celular…")
+            mostrarEstado("Traduciendo en tu celular…")
             val textoEn = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
             if (textoEn.isBlank()) {
-                mostrarOverlay(ultimoSubtitulo, "Sin voz en este pedazo (música), sigo escuchando…")
+                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
                 return
             }
             // Original -> español directo en el celular; si ML Kit falla, original tal cual.
             val traduccion = TraductorEs.aEspanol(textoEn)
-            mostrarOverlay(traduccion, "Escuchando…")
+            val limpio = filtrarFinal(traduccion)
+            if (limpio.isBlank()) {
+                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+                return
+            }
+            mostrarOverlay(limpio, "Escuchando…")
         } catch (e: Exception) {
             mostrarOverlay("⚠ ${e.message?.take(100)}", "Escuchando…")
         }

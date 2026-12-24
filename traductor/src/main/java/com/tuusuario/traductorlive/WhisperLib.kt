@@ -51,5 +51,11 @@ object WhisperLib {
     @JvmStatic external fun getTextSegmentCount(contextPtr: Long): Int
     @JvmStatic external fun getTextSegment(contextPtr: Long, index: Int): String
     @JvmStatic external fun getSegmentNoSpeechProb(contextPtr: Long, index: Int): Float
+
+    /** Logprob promedio del segmento (0 si no hay tokens de texto). */
+    @JvmStatic external fun getSegmentAvgLogprob(contextPtr: Long, index: Int): Float
+
+    /** Idioma detectado en la última transcripción ("zh", "en", … o ""). */
+    @JvmStatic external fun getDetectedLanguage(contextPtr: Long): String
     @JvmStatic external fun getSystemInfo(): String
 }

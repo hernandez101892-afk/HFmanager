@@ -63,7 +63,9 @@ object PuertaEspectral {
             val bandaVoz = if (frecuencia in 90f..7500f) 1.0f else 0.15f
             for (m in 0 until marcos) {
                 val razon = magnitudes[m] / (piso * 1.8f + 1e-6f)
-                var ganancia = (razon - 0.5f).coerceIn(0.05f, 1.0f).pow(1.5f)
+                // Piso 0.02 (antes 0.05): lo sostenido se atenúa más fuerte,
+                // que el residuo de música es lo que Whisper convierte en frase.
+                var ganancia = (razon - 0.5f).coerceIn(0.02f, 1.0f).pow(1.5f)
                 ganancia *= bandaVoz
                 re[b][m] *= ganancia
                 im[b][m] *= ganancia
@@ -98,14 +100,44 @@ object PuertaEspectral {
         return normalizar(salida)
     }
 
+    /**
+     * Normaliza con TOPE de ganancia (×8). Antes subía cualquier residuo
+     * hasta pico 0.9: si tras la puerta solo quedó ruido o música bajita,
+     * llegaba a Whisper como «voz fuerte» y Whisper inventaba la frase
+     * («No sé cómo decirlo» con el aviso de que no se escuchaba audio).
+     * La captura baja de TikTok se sigue levantando, el ruido ya no revive.
+     */
     private fun normalizar(x: FloatArray): FloatArray {
         var pico = 0f
         for (v in x) pico = maxOf(pico, kotlin.math.abs(v))
         if (pico > 0.01f) {
-            val factor = 0.9f / pico
+            val factor = minOf(0.9f / pico, 8f)
             for (n in x.indices) x[n] *= factor
         }
         return x
+    }
+
+    /**
+     * VAD de energía DESPUÉS de la puerta: ¿quedó voz o solo residuo?
+     * Ventanas de 100 ms; voz = al menos 300 ms con RMS claro. Sin esto,
+     * cada pedazo de música/silencio entraba a Whisper y salía inventado.
+     * Se llama sobre la salida de [quitarMusica] (ya normalizada con tope).
+     */
+    fun hayVoz(x: FloatArray): Boolean {
+        val ventana = SR / 10 // 100 ms
+        if (x.size < ventana * 2) return false
+        var activas = 0
+        var picoVentana = 0.0
+        var i = 0
+        while (i + ventana <= x.size) {
+            var suma = 0.0
+            for (n in i until i + ventana) suma += x[n].toDouble() * x[n]
+            val rms = sqrt(suma / ventana)
+            if (rms > 0.012) activas++
+            picoVentana = maxOf(picoVentana, rms)
+            i += ventana
+        }
+        return activas >= 3 || (activas >= 2 && picoVentana > 0.05)
     }
 
     /** FFT iterativa radix-2 (N_FFT es potencia de 2). Inversa divide entre N. */
