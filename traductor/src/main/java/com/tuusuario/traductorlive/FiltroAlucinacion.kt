@@ -68,7 +68,7 @@ object FiltroAlucinacion {
      */
     private fun razonCompresion(texto: String): Double {
         val bytes = texto.toByteArray(Charsets.UTF_8)
-        if (bytes.size < 40) return 1.0
+        if (bytes.size < 80) return 1.0
         val deflater = Deflater(Deflater.BEST_COMPRESSION)
         deflater.setInput(bytes)
         deflater.finish()
@@ -84,40 +84,48 @@ object FiltroAlucinacion {
         return if (comprimido == 0) 1.0 else bytes.size.toDouble() / comprimido
     }
 
-    fun esAlucinacion(texto: String): Boolean {
+    fun esAlucinacion(texto: String): Boolean = motivo(texto) != null
+
+    /**
+     * Como [esAlucinacion] pero dice QUÉ capa descartó el texto, para el
+     * diagnóstico en la burbuja («Diag: filtro texto (relleno)»). En 2.3
+     * todo descarte se veía igual («sin voz») y no se sabía qué capa era.
+     */
+    fun motivo(texto: String): String? {
         val norm = normalizar(texto)
-        if (norm.isEmpty()) return true
+        if (norm.isEmpty()) return "vacío"
         val sinEspacios = norm.replace(" ", "")
 
         // Solo música/notas/puntuación: ♪♫, [music], (aplausos)…
-        if (sinEspacios.all { !it.isLetterOrDigit() }) return true
+        if (sinEspacios.all { !it.isLetterOrDigit() }) return "sin letras"
         val minusculas = texto.lowercase()
         if (minusculas.contains("♪") || minusculas.contains("♫") ||
             minusculas.contains("[music") || minusculas.contains("(music") ||
             minusculas.contains("[musica") || minusculas.contains("(musica") ||
             minusculas.contains("[aplausos") || minusculas.contains("[risas")
-        ) return true
+        ) return "marca de música"
 
         // Un solo carácter dominando: Ooooo…, aaaaa, 哈哈哈哈哈哈
         val masComun = sinEspacios.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
-        if (sinEspacios.length >= 6 && masComun.toFloat() / sinEspacios.length > 0.5f) return true
-        if (sinEspacios.length >= 16 && sinEspacios.toSet().size <= 3) return true
+        if (sinEspacios.length >= 6 && masComun.toFloat() / sinEspacios.length > 0.5f) return "carácter dominante"
+        if (sinEspacios.length >= 16 && sinEspacios.toSet().size <= 3) return "poca variedad"
 
         // Relleno típico: exacto, o dominando el pedazo (≥60% del texto).
         for (relleno in RELLENOS) {
             val r = normalizar(relleno)
-            if (norm == r) return true
+            if (norm == r) return "relleno"
             if (r.length >= 8 && norm.contains(r) &&
                 r.length.toFloat() / norm.length >= 0.6f
-            ) return true
+            ) return "relleno dominante"
         }
 
         val toks = tokens(norm)
         if (toks.size >= 3) {
             // Una sola palabra/caracter repetido: la la la, 谢谢谢谢
-            if (toks.toSet().size == 1) return true
-            // Poca variedad para lo largo que es
-            if (toks.size >= 6 && toks.toSet().size.toFloat() / toks.size < 0.35f) return true
+            if (toks.toSet().size == 1) return "palabra repetida"
+            // Poca variedad para lo largo que es (2.4: frases cortas reales
+            // en chino/español caían aquí; ahora solo textos largos)
+            if (toks.size >= 8 && toks.toSet().size.toFloat() / toks.size < 0.30f) return "poca variedad"
             // Frase repetida: cualquier n-grama (2..6) que cubra ≥50% del texto,
             // p. ej. «no se como decirlo no se como decirlo» (mitades iguales).
             for (n in 2..6) {
@@ -128,14 +136,18 @@ object FiltroAlucinacion {
                     conteo[grama] = (conteo[grama] ?: 0) + 1
                 }
                 val maxRep = conteo.values.maxOrNull() ?: 0
-                if (maxRep >= 2 && maxRep * n.toFloat() / toks.size >= 0.5f) return true
+                if (maxRep >= 2 && maxRep * n.toFloat() / toks.size > 0.5f) return "frase repetida"
             }
         }
 
         // Bucle largo que las reglas de arriba no vieron: comprime demasiado.
-        if (razonCompresion(norm) > 2.2) return true
+        // 2.4: 2.2 descartaba frases normales con palabras comunes; el bucle
+        // real comprime mucho más. Umbral 2.6 y solo textos de 80+ bytes.
+        if (norm.toByteArray(Charsets.UTF_8).size >= 80 && razonCompresion(norm) > 2.6) {
+            return "compresión"
+        }
 
-        return false
+        return null
     }
 
     /**

@@ -293,12 +293,17 @@ class SubtitulosService : Service() {
      * anterior y fuera el mismo subtítulo repetido (eco/replay).
      * Devuelve "" si no hay nada nuevo que mostrar.
      */
-    private fun filtrarFinal(texto: String): String {
-        if (texto.isBlank() || FiltroAlucinacion.esAlucinacion(texto)) return ""
+    /** Texto limpio + motivo si se descartó (diagnóstico en la burbuja). */
+    private fun filtrarFinal(texto: String): Pair<String, String> {
+        if (texto.isBlank()) return "" to "vacío"
+        FiltroAlucinacion.motivo(texto)?.let { return "" to "filtro texto ($it)" }
         val sinSolape = FiltroAlucinacion.quitarSolape(ultimoSubtitulo, texto)
-        if (sinSolape.isBlank() || FiltroAlucinacion.esAlucinacion(sinSolape)) return ""
-        if (FiltroAlucinacion.esRepetido(ultimoSubtitulo, sinSolape)) return ""
-        return sinSolape
+        if (sinSolape.isBlank()) return "" to "solape con el anterior"
+        FiltroAlucinacion.motivo(sinSolape)?.let { return "" to "filtro texto ($it)" }
+        if (FiltroAlucinacion.esRepetido(ultimoSubtitulo, sinSolape)) {
+            return "" to "repetido"
+        }
+        return sinSolape to "ok"
     }
 
     private fun capturar() {
@@ -402,30 +407,41 @@ class SubtitulosService : Service() {
             val voz = PuertaEspectral.quitarMusica(audio)
             // VAD tras la puerta: si solo quedó residuo de música/ruido, ni
             // se llama a Whisper. Esa llamada sobre nada es la que inventa.
-            if (!PuertaEspectral.hayVoz(voz)) {
-                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+            val nivel = PuertaEspectral.analizarVoz(voz)
+            if (!nivel.hayVoz) {
+                mostrarEstado(
+                    "Diag: VAD app (act=${nivel.activas} pico=%.3f), sigo…"
+                        .format(nivel.picoVentana)
+                )
                 return
             }
             // Modo rápido en línea: tu Space gratis (Whisper small en CPU,
-            // sin cuotas) responde en segundos. Si falla, cae al celular.
+            // sin cuotas) responde en segundos. Si falla O DEVUELVE VACÍO,
+            // cae al celular con el mismo pedazo: en 2.3 el vacío del Space
+            // (sus capas estrictas) se mostraba como «sin voz» y nunca se
+            // intentaba en el celular. Esa era la causa de que no saliera
+            // ninguna traducción.
+            var diagOnline = ""
             if (Prefs.modo(this) == "online") {
                 try {
                     mostrarEstado("Traduciendo en línea…")
                     val es = HfClient(Prefs.SPACE_URL).traducirAudio(
                         wavDesdeFloat(voz), Prefs.idioma(this)
                     )
-                    // El filtro final también aquí: antes el modo en línea
-                    // mostraba lo que devolviera el Space sin revisar.
-                    val limpio = filtrarFinal(es)
-                    if (limpio.isBlank()) {
-                        mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+                    if (es.isBlank()) {
+                        diagOnline = "Space vacío"
                     } else {
-                        mostrarOverlay(limpio, "Escuchando…")
+                        val (limpio, motivo) = filtrarFinal(es)
+                        if (limpio.isNotBlank()) {
+                            mostrarOverlay(limpio, "Escuchando…")
+                            return
+                        }
+                        diagOnline = "Space: $motivo"
                     }
-                    return
                 } catch (e: Exception) {
-                    mostrarEstado("En línea falló, uso tu celular…")
+                    diagOnline = "Space falló"
                 }
+                mostrarEstado("Diag: $diagOnline, pruebo en tu celular…")
             }
             if (!WhisperEngine.modeloDescargado(this)) {
                 mostrarEstado("Descargando Whisper a tu celular… 0%")
@@ -434,16 +450,19 @@ class SubtitulosService : Service() {
                 mostrarEstado("Descargando Whisper a tu celular… $porcentaje%")
             }
             mostrarEstado("Traduciendo en tu celular…")
-            val textoEn = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
-            if (textoEn.isBlank()) {
-                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+            val resultado = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
+            if (resultado.texto.isBlank()) {
+                mostrarEstado(
+                    "Diag: ${if (diagOnline.isEmpty()) "" else "$diagOnline · "}" +
+                        "celular ${resultado.diag}, sigo…"
+                )
                 return
             }
             // Original -> español directo en el celular; si ML Kit falla, original tal cual.
-            val traduccion = TraductorEs.aEspanol(textoEn)
-            val limpio = filtrarFinal(traduccion)
+            val traduccion = TraductorEs.aEspanol(resultado.texto)
+            val (limpio, motivo) = filtrarFinal(traduccion)
             if (limpio.isBlank()) {
-                mostrarEstado("Sin voz en este pedazo (música), sigo escuchando…")
+                mostrarEstado("Diag: $motivo, sigo escuchando…")
                 return
             }
             mostrarOverlay(limpio, "Escuchando…")

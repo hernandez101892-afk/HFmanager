@@ -101,31 +101,37 @@ object PuertaEspectral {
     }
 
     /**
-     * Normaliza con TOPE de ganancia (×8). Antes subía cualquier residuo
-     * hasta pico 0.9: si tras la puerta solo quedó ruido o música bajita,
-     * llegaba a Whisper como «voz fuerte» y Whisper inventaba la frase
-     * («No sé cómo decirlo» con el aviso de que no se escuchaba audio).
-     * La captura baja de TikTok se sigue levantando, el ruido ya no revive.
+     * Normaliza con TOPE de ganancia. En 2.3 el tope ×8 con corte en
+     * pico 0.01 dejaba la captura baja de TikTok tan baja que el VAD de
+     * abajo descartaba pedazos con voz real («ya no muestra
+     * traducciones»). Ahora: tope ×16 y corte en 0.003 (sin el acantilado
+     * de 0.01, donde un pico de 0.009 no se levantaba nada). El residuo
+     * de música lo frenan el VAD y el filtro de texto, no el volumen.
      */
     private fun normalizar(x: FloatArray): FloatArray {
         var pico = 0f
         for (v in x) pico = maxOf(pico, kotlin.math.abs(v))
-        if (pico > 0.01f) {
-            val factor = minOf(0.9f / pico, 8f)
+        if (pico > 0.003f) {
+            val factor = minOf(0.9f / pico, 16f)
             for (n in x.indices) x[n] *= factor
         }
         return x
     }
 
+    /** Nivel de voz tras la puerta, para decidir y para el diagnóstico. */
+    data class NivelVoz(val activas: Int, val picoVentana: Double, val hayVoz: Boolean)
+
     /**
      * VAD de energía DESPUÉS de la puerta: ¿quedó voz o solo residuo?
-     * Ventanas de 100 ms; voz = al menos 300 ms con RMS claro. Sin esto,
-     * cada pedazo de música/silencio entraba a Whisper y salía inventado.
-     * Se llama sobre la salida de [quitarMusica] (ya normalizada con tope).
+     * Ventanas de 100 ms. Calibrado en 2.4 (en 2.3: RMS > 0.012 y ≥3
+     * ventanas, demasiado estricto sobre audio ya atenuado por la puerta):
+     * RMS > 0.006 y ≥2 ventanas (200 ms). El silencio/música sostenida
+     * sigue fuera porque la puerta ya lo atenuó a casi nada; y si algo
+     * pasa, Whisper + filtro de texto son la siguiente capa.
      */
-    fun hayVoz(x: FloatArray): Boolean {
+    fun analizarVoz(x: FloatArray): NivelVoz {
         val ventana = SR / 10 // 100 ms
-        if (x.size < ventana * 2) return false
+        if (x.size < ventana * 2) return NivelVoz(0, 0.0, false)
         var activas = 0
         var picoVentana = 0.0
         var i = 0
@@ -133,12 +139,14 @@ object PuertaEspectral {
             var suma = 0.0
             for (n in i until i + ventana) suma += x[n].toDouble() * x[n]
             val rms = sqrt(suma / ventana)
-            if (rms > 0.012) activas++
+            if (rms > 0.006) activas++
             picoVentana = maxOf(picoVentana, rms)
             i += ventana
         }
-        return activas >= 3 || (activas >= 2 && picoVentana > 0.05)
+        return NivelVoz(activas, picoVentana, activas >= 2)
     }
+
+    fun hayVoz(x: FloatArray): Boolean = analizarVoz(x).hayVoz
 
     /** FFT iterativa radix-2 (N_FFT es potencia de 2). Inversa divide entre N. */
     private fun fft(re: DoubleArray, im: DoubleArray, inversa: Boolean) {

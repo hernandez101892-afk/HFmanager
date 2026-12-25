@@ -148,42 +148,67 @@ object WhisperEngine {
         Log.i("TraductorWhisper", WhisperLib.getSystemInfo())
     }
 
+    /** Texto + diagnóstico de qué capa descartó (para la burbuja). */
+    data class Resultado(val texto: String, val diag: String)
+
     /**
      * Transcribe un pedazo de audio (16 kHz mono float) en su idioma original.
      * Devuelve "" si no hay voz (música/silencio). Bloqueante, hilo de fondo,
      * y de a un pedazo a la vez (whisper.cpp no es para varios hilos a la vez).
+     *
+     * Calibración 2.4: en 2.3 las capas se apilaron (idioma estricto +
+     * no_speech 0.6 + logprob −1.0 sobre el modelo base q5 con audio ya
+     * atenuado por la puerta) y descartaban también la voz real. Ahora
+     * no_speech 0.75, logprob −1.6, y el mandarín mal detectado como
+     * ja/ko/yue ya no tira todo el pedazo. La alucinación la siguen
+     * frenando el VAD previo y el filtro de texto (rellenos/repetición).
      */
     @Synchronized
-    fun transcribir(c: Context, audio: FloatArray, idioma: String): String {
+    fun transcribir(c: Context, audio: FloatArray, idioma: String): Resultado {
         cargar(c)
         val hilos = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
         val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, false)
         if (rc != 0) throw IllegalStateException("Whisper falló en este pedazo (código $rc)")
+        val detectado = WhisperLib.getDetectedLanguage(contextPtr)
         // Idioma imposible: en auto los LIVE de Carlos son mandarín o
-        // inglés; si Whisper «detecta» otro idioma, casi seguro es música
-        // o ruido disfrazado de frase. (Si Carlos fijó idioma, ya va forzado.)
-        if (idioma == "auto") {
-            val detectado = WhisperLib.getDetectedLanguage(contextPtr)
-            if (detectado.isNotEmpty() && detectado !in setOf("zh", "en", "es")) {
-                Log.i("TraductorWhisper", "Pedazo descartado: idioma detectado $detectado")
-                return ""
-            }
+        // inglés. ja/ko/yue cuentan como mandarín mal detectado (el modelo
+        // base confunde seguido con audio de LIVE); otro idioma sí delata
+        // música/ruido disfrazado de frase.
+        if (idioma == "auto" && detectado.isNotEmpty() &&
+            detectado !in setOf("zh", "en", "es", "ja", "ko", "yue")
+        ) {
+            Log.i("TraductorWhisper", "Pedazo descartado: idioma detectado $detectado")
+            return Resultado("", "idioma=$detectado")
         }
         val partes = mutableListOf<String>()
+        var diag = "sin segmentos"
         for (i in 0 until WhisperLib.getTextSegmentCount(contextPtr)) {
-            // Segmento que Whisper cree que no es voz: casi seguro música.
-            // Mismo umbral que el Space (0.6): antes el Space usaba 0.75.
-            if (WhisperLib.getSegmentNoSpeechProb(contextPtr, i) > 0.6f) continue
-            // Confianza baja aunque no_speech no pase el umbral: inventado.
+            val noSpeech = WhisperLib.getSegmentNoSpeechProb(contextPtr, i)
+            if (noSpeech > 0.75f) {
+                diag = "no_speech=%.2f".format(noSpeech)
+                continue
+            }
             val avgLogprob = WhisperLib.getSegmentAvgLogprob(contextPtr, i)
-            if (avgLogprob != 0f && avgLogprob < -1.0f) continue
+            if (avgLogprob != 0f && avgLogprob < -1.6f) {
+                diag = "logprob=%.2f".format(avgLogprob)
+                continue
+            }
             val texto = WhisperLib.getTextSegment(contextPtr, i).trim()
-            if (texto.isEmpty() || FiltroAlucinacion.esAlucinacion(texto)) continue
+            val motivo = FiltroAlucinacion.motivo(texto)
+            if (texto.isEmpty() || motivo != null) {
+                diag = "filtro texto (${motivo ?: "vacío"})"
+                continue
+            }
             if (partes.isEmpty() || !partes.last().equals(texto, ignoreCase = true)) {
                 partes.add(texto)
             }
         }
         val resultado = partes.joinToString(" ").trim()
-        return if (FiltroAlucinacion.esAlucinacion(resultado)) "" else resultado
+        val motivoFinal = FiltroAlucinacion.motivo(resultado)
+        return if (resultado.isEmpty() || motivoFinal != null) {
+            Resultado("", if (resultado.isEmpty()) diag else "filtro texto ($motivoFinal)")
+        } else {
+            Resultado(resultado, "ok idioma=$detectado")
+        }
     }
 }
