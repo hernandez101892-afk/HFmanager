@@ -27,7 +27,10 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -37,7 +40,8 @@ class SubtitulosService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         private const val SAMPLE_RATE = 16000
-        private const val CHUNK_SECONDS = 4
+        // 2.5: pedazos de 3 s (antes 4): menos espera por pedazo.
+        private const val CHUNK_SECONDS = 3
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -56,6 +60,9 @@ class SubtitulosService : Service() {
     @Volatile private var ultimoSubtitulo: String = "…"
     @Volatile private var ultimoSubtituloMs: Long = 0L
     private var chunksEnSilencio = 0
+    // Pedazo mas nuevo esperando mientras se traduce el anterior. Antes
+    // se SALTABA si habia uno en curso y se perdia medio LIVE.
+    @Volatile private var pendiente: ByteArray? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -354,16 +361,21 @@ class SubtitulosService : Service() {
                     colaAnterior = crudo.copyOfRange(
                         maxOf(0, crudo.size - bytesSolape), crudo.size
                     )
-                    // Si la petición anterior sigue en curso, se salta este
-                    // pedazo para no acumular retraso.
                     if (ocupado.compareAndSet(false, true)) {
                         thread(name = "traducir") {
                             try {
-                                procesar(chunk)
+                                var actual: ByteArray? = chunk
+                                while (actual != null) {
+                                    procesar(actual)
+                                    actual = pendiente
+                                    pendiente = null
+                                }
                             } finally {
                                 ocupado.set(false)
                             }
                         }
+                    } else {
+                        pendiente = chunk
                     }
                 }
             } else if (leidos < 0) {
@@ -415,57 +427,64 @@ class SubtitulosService : Service() {
                 )
                 return
             }
-            // Modo rápido en línea: tu Space gratis (Whisper small en CPU,
-            // sin cuotas) responde en segundos. Si falla O DEVUELVE VACÍO,
-            // cae al celular con el mismo pedazo: en 2.3 el vacío del Space
-            // (sus capas estrictas) se mostraba como «sin voz» y nunca se
-            // intentaba en el celular. Esa era la causa de que no saliera
-            // ninguna traducción.
-            var diagOnline = ""
+            // 2.5 CARRERA en paralelo (antes serie): Space y celular a la
+            // vez, gana el primero con subtitulo valido. En serie el
+            // Space vacio/tardado + celular duplicaba la espera y se
+            // perdian pedazos (3 subtitulos en 54 s).
+            val inicio = System.currentTimeMillis()
+            val resuelto = AtomicBoolean(false)
+            val diagSpace = AtomicReference("")
+            val diagCelular = AtomicReference("")
+            val latch = CountDownLatch(if (Prefs.modo(this) == "online") 2 else 1)
+            fun entregar(textoEs: String, fuente: String): Boolean {
+                if (textoEs.isBlank()) return false
+                synchronized(this) {
+                    if (resuelto.get()) return false
+                    val (limpio, motivo) = filtrarFinal(textoEs)
+                    if (limpio.isBlank()) {
+                        if (fuente == "Space") diagSpace.set("Space: $motivo")
+                        else diagCelular.set(motivo)
+                        return false
+                    }
+                    resuelto.set(true)
+                    val ms = System.currentTimeMillis() - inicio
+                    mostrarOverlay(limpio, "Escuchando\u2026 ($fuente ${ms}ms)")
+                    return true
+                }
+            }
             if (Prefs.modo(this) == "online") {
+                thread(name = "space") {
+                    try {
+                        val es = HfClient(Prefs.SPACE_URL).traducirAudio(
+                            wavDesdeFloat(voz), Prefs.idioma(this)
+                        )
+                        if (es.isBlank()) diagSpace.set("Space vacío")
+                        else entregar(es, "Space")
+                    } catch (e: Exception) {
+                        diagSpace.set("Space falló")
+                    } finally { latch.countDown() }
+                }
+            }
+            thread(name = "celular") {
                 try {
-                    mostrarEstado("Traduciendo en línea…")
-                    val es = HfClient(Prefs.SPACE_URL).traducirAudio(
-                        wavDesdeFloat(voz), Prefs.idioma(this)
-                    )
-                    if (es.isBlank()) {
-                        diagOnline = "Space vacío"
-                    } else {
-                        val (limpio, motivo) = filtrarFinal(es)
-                        if (limpio.isNotBlank()) {
-                            mostrarOverlay(limpio, "Escuchando…")
-                            return
-                        }
-                        diagOnline = "Space: $motivo"
+                    WhisperEngine.cargar(this) { porcentaje ->
+                        mostrarEstado("Descargando Whisper a tu celular\u2026 $porcentaje%")
+                    }
+                    val resultado = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
+                    if (resultado.texto.isBlank()) diagCelular.set(resultado.diag)
+                    else if (!entregar(TraductorEs.aEspanol(resultado.texto), "celular")) {
+                        if (diagCelular.get().isEmpty()) diagCelular.set("filtro texto")
                     }
                 } catch (e: Exception) {
-                    diagOnline = "Space falló"
-                }
-                mostrarEstado("Diag: $diagOnline, pruebo en tu celular…")
+                    diagCelular.set("celular falló")
+                } finally { latch.countDown() }
             }
-            if (!WhisperEngine.modeloDescargado(this)) {
-                mostrarEstado("Descargando Whisper a tu celular… 0%")
+            mostrarEstado("Traduciendo\u2026")
+            latch.await(25, TimeUnit.SECONDS)
+            if (!resuelto.get()) {
+                val partes = listOf(diagSpace.get(), diagCelular.get()).filter { it.isNotEmpty() }
+                mostrarEstado("Diag: ${partes.joinToString(" \u00b7 ").ifEmpty { "sin voz" }}, sigo\u2026")
             }
-            WhisperEngine.cargar(this) { porcentaje ->
-                mostrarEstado("Descargando Whisper a tu celular… $porcentaje%")
-            }
-            mostrarEstado("Traduciendo en tu celular…")
-            val resultado = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
-            if (resultado.texto.isBlank()) {
-                mostrarEstado(
-                    "Diag: ${if (diagOnline.isEmpty()) "" else "$diagOnline · "}" +
-                        "celular ${resultado.diag}, sigo…"
-                )
-                return
-            }
-            // Original -> español directo en el celular; si ML Kit falla, original tal cual.
-            val traduccion = TraductorEs.aEspanol(resultado.texto)
-            val (limpio, motivo) = filtrarFinal(traduccion)
-            if (limpio.isBlank()) {
-                mostrarEstado("Diag: $motivo, sigo escuchando…")
-                return
-            }
-            mostrarOverlay(limpio, "Escuchando…")
         } catch (e: Exception) {
             mostrarOverlay("⚠ ${e.message?.take(100)}", "Escuchando…")
         }
