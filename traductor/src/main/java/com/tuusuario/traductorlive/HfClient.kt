@@ -27,7 +27,7 @@ class HfClient(private val baseUrl: String, private val token: String = "") {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS) // 2.5: antes 120 s colgaba la carrera
         .build()
 
     @Volatile

@@ -156,12 +156,15 @@ object WhisperEngine {
      * Devuelve "" si no hay voz (música/silencio). Bloqueante, hilo de fondo,
      * y de a un pedazo a la vez (whisper.cpp no es para varios hilos a la vez).
      *
-     * Calibración 2.4: en 2.3 las capas se apilaron (idioma estricto +
-     * no_speech 0.6 + logprob −1.0 sobre el modelo base q5 con audio ya
-     * atenuado por la puerta) y descartaban también la voz real. Ahora
-     * no_speech 0.75, logprob −1.6, y el mandarín mal detectado como
-     * ja/ko/yue ya no tira todo el pedazo. La alucinación la siguen
-     * frenando el VAD previo y el filtro de texto (rellenos/repetición).
+     * Calibración 2.5 con dato real (video de Carlos, 2026-12-25): voz
+     * real en LIVE dio avg_logprob −1.74 y el umbral duro −1.6 la tiró
+     * («Diag: Space vacío · celular logprob=-1.74», 3 subtítulos en 54 s).
+     * El base q5 con puerta espectral vive en −1.5…−1.9 con voz real, así
+     * que logprob ya NO es descarte duro: solo descarta combinado
+     * (logprob < −1.6 Y no_speech > 0.6) o extremo (logprob < −2.2).
+     * −1.74 con no_speech bajo pasa; una invención sobre música suele
+     * traer no_speech alto además de logprob bajo. La alucinación la
+     * siguen frenando el VAD previo y el filtro de texto.
      */
     @Synchronized
     fun transcribir(c: Context, audio: FloatArray, idioma: String): Resultado {
@@ -189,8 +192,10 @@ object WhisperEngine {
                 continue
             }
             val avgLogprob = WhisperLib.getSegmentAvgLogprob(contextPtr, i)
-            if (avgLogprob != 0f && avgLogprob < -1.6f) {
-                diag = "logprob=%.2f".format(avgLogprob)
+            if (avgLogprob != 0f &&
+                (avgLogprob < -2.2f || (avgLogprob < -1.6f && noSpeech > 0.6f))
+            ) {
+                diag = "logprob=%.2f ns=%.2f".format(avgLogprob, noSpeech)
                 continue
             }
             val texto = WhisperLib.getTextSegment(contextPtr, i).trim()
