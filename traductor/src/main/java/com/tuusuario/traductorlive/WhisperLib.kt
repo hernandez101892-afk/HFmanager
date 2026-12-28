@@ -39,7 +39,7 @@ object WhisperLib {
     @JvmStatic external fun initContext(modelPath: String): Long
     @JvmStatic external fun freeContext(contextPtr: Long)
 
-    /** Devuelve 0 si salió bien. idioma: "auto"/"zh"/"en"; translate = salida en inglés. */
+    /** Devuelve 0 si salió bien. idioma: "auto"/"zh"/"en"/"vi"; translate = salida en inglés. */
     @JvmStatic external fun fullTranscribe(
         contextPtr: Long,
         numThreads: Int,

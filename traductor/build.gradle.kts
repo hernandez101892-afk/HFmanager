@@ -12,8 +12,8 @@ android {
         applicationId = "com.tuusuario.traductorlive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.5"
+        versionCode = 9
+        versionName = "2.6"
 
         // Redmi y casi todo Android actual es arm64; v7a por si acaso.
         ndk {

@@ -17,7 +17,7 @@ import java.util.zip.Deflater
  */
 object FiltroAlucinacion {
 
-    /** Frases de relleno típicas (es/en/zh), ya normalizadas sin acentos. */
+    /** Frases de relleno típicas (es/en/zh/vi), ya normalizadas sin acentos. */
     private val RELLENOS = listOf(
         // Español
         "gracias por ver", "gracias por ver el video", "gracias por su atencion",
@@ -35,7 +35,10 @@ object FiltroAlucinacion {
         "you", "bye", "okay", "ok", "hmm", "uh", "um", "ah", "oh", "yeah",
         // Chino (mandarín de los LIVE)
         "谢谢观看", "感谢观看", "请订阅", "订阅我的频道", "点赞关注",
-        "字幕", "中文字幕", "谢谢大家", "再见", "我不知道怎么说", "不知道说什么"
+        "字幕", "中文字幕", "谢谢大家", "再见", "我不知道怎么说", "不知道说什么",
+        // Vietnamita (2.6): cierres típicos de video, ya sin tonos
+        "cam on cac ban da xem", "cam on da xem", "dang ky kenh",
+        "hen gap lai cac ban", "phu de tieng viet"
     )
 
     /** Minúsculas, sin acentos ni puntuación, espacios colapsados. */

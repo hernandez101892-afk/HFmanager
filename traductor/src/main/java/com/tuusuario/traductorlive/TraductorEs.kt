@@ -33,10 +33,22 @@ object TraductorEs {
         }
     }
 
-    /** Chino si hay caracteres CJK; si no, inglés. */
-    fun detectarOrigen(texto: String): String =
-        if (texto.any { it in '\u4e00'..'\u9fff' }) TranslateLanguage.CHINESE
-        else TranslateLanguage.ENGLISH
+    /**
+     * Origen para ML Kit. Manda el idioma que detectó Whisper (o el que
+     * Carlos fijó en la UI); sin pista: chino si hay CJK, vietnamita si
+     * hay letras propias del vietnamita (ă â đ ê ô ơ ư y tonos), si no
+     * inglés. Sin esto el vietnamita caía como inglés y ML Kit lo
+     * traducía mal (2.6).
+     */
+    fun detectarOrigen(texto: String, pista: String = ""): String = when {
+        pista == "vi" -> TranslateLanguage.VIETNAMESE
+        pista == "zh" -> TranslateLanguage.CHINESE
+        pista == "en" -> TranslateLanguage.ENGLISH
+        texto.any { it in '\u4e00'..'\u9fff' } -> TranslateLanguage.CHINESE
+        texto.any { it.lowercaseChar() in "ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ" } ->
+            TranslateLanguage.VIETNAMESE
+        else -> TranslateLanguage.ENGLISH
+    }
 
     /**
      * Baja el modelo inglés-español si falta. Bloqueante con espera máxima;
@@ -64,13 +76,14 @@ object TraductorEs {
     }
 
     /**
-     * Traduce directo al español desde el idioma original (chino o
-     * inglés), sin pasar por inglés como puente: un solo paso pierde
+     * Traduce directo al español desde el idioma original (chino,
+     * inglés o vietnamita), sin pasar por inglés como puente: un solo
+     * paso pierde
      * menos sentido. Si ML Kit no puede, devuelve el texto original.
      */
-    fun aEspanol(texto: String): String {
+    fun aEspanol(texto: String, pistaIdioma: String = ""): String {
         if (texto.isBlank()) return texto
-        val origen = detectarOrigen(texto)
+        val origen = detectarOrigen(texto, pistaIdioma)
         return try {
         if (!asegurarModelo(origen)) return texto
         val espera = CountDownLatch(1)

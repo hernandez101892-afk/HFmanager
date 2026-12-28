@@ -472,7 +472,13 @@ class SubtitulosService : Service() {
                     }
                     val resultado = WhisperEngine.transcribir(this, voz, Prefs.idioma(this))
                     if (resultado.texto.isBlank()) diagCelular.set(resultado.diag)
-                    else if (!entregar(TraductorEs.aEspanol(resultado.texto), "celular")) {
+                    else if (!entregar(
+                            TraductorEs.aEspanol(
+                                resultado.texto,
+                                Prefs.idioma(this).takeIf { it != "auto" }
+                                    ?: resultado.idioma
+                            ), "celular"
+                        )) {
                         if (diagCelular.get().isEmpty()) diagCelular.set("filtro texto")
                     }
                 } catch (e: Exception) {
