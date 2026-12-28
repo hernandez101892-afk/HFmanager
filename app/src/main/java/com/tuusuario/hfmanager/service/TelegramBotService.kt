@@ -455,6 +455,7 @@ class TelegramBotService : Service() {
                     🎯 `/select <tipo> <repo_id>` - Selecciona al instante el repositorio y tipo de sincronización activo en tu celular de forma remota.
                     🗑️ `/delete <archivo>` - Borrar un archivo remoto del Dataset.
                     🧹 `/cleanup` - Borra duplicados viejos de Archive cuando ya existe la copia tmdb_id_hash idéntica.
+                    🔎 `/revision` - Revisa Archive vs Hugging Face y reporta qué películas faltan en cada lado. Solo lectura: no sube, no copia y no borra nada.
                 """.trimIndent()
                 sendTelegramMessage(chatId, helpText, withMenu = true)
                 UploadTracker.addLog("TELEGRAM: Respondiendo ayuda /help")
@@ -1997,6 +1998,79 @@ class TelegramBotService : Service() {
                 }
             }
 
+
+            "/revision" -> {
+                // Revisión SOLO LECTURA (aprobada por Carlos el 2026-12-28):
+                // compara Internet Archive y Hugging Face y reporta qué
+                // películas faltan en cada lado. No sube, no copia, no
+                // descarga y no borra nada.
+                val iaItemId = settings.getTargetRepo()
+                val hfRepoId = settings.getHfBackupRepo()
+                val hfToken = settings.getHfBackupToken()
+                if (iaItemId.isEmpty() || hfRepoId.isEmpty() || hfToken.isEmpty()) {
+                    sendTelegramMessage(chatId, "⚠️ Para revisar faltan datos en Ajustes: ítem de Internet Archive, repositorio y token de Hugging Face.")
+                    return
+                }
+                serviceScope.launch {
+                    try {
+                        sendTelegramMessage(chatId, "🔎 Revisando Internet Archive y Hugging Face… Solo lectura: no subo, no copio y no borro nada.")
+                        // Archive: solo originales (los .ia.mp4 son derivados,
+                        // no películas aparte). Si la lista falla, se reporta
+                        // el error; nunca se trata como vacía.
+                        val iaFiles = getArchiveUploader().listArchiveFilesDetailed(iaItemId)
+                        if (iaFiles.isEmpty()) throw Exception("Internet Archive no devolvió archivos del ítem $iaItemId; no doy el conteo por bueno.")
+                        val ia = linkedMapOf<String, String>()
+                        for (f in iaFiles) {
+                            if (f.source != "original") continue
+                            val clave = clavePelicula(f.name) ?: continue
+                            if (!ia.containsKey(clave)) ia[clave] = f.name
+                        }
+                        val hf = linkedMapOf<String, String>()
+                        for (path in listarVideosHf(hfRepoId, hfToken)) {
+                            val nombre = path.substringAfterLast("/")
+                            val clave = clavePelicula(nombre) ?: continue
+                            if (!hf.containsKey(clave)) hf[clave] = nombre
+                        }
+                        if (hf.isEmpty()) throw Exception("Hugging Face no devolvió películas en videos/ de $hfRepoId; no doy el conteo por bueno.")
+                        val ambos = ia.keys.intersect(hf.keys)
+                        val soloIa = ia.keys - hf.keys
+                        val soloHf = hf.keys - ia.keys
+                        val total = ia.keys.union(hf.keys).size
+                        val reporte = StringBuilder()
+                        reporte.append("🔎 *Revisión Archive vs Hugging Face*\n")
+                        reporte.append("Solo lectura: no se subió, copió ni borró nada.\n\n")
+                        reporte.append("🎞️ Películas en total: $total\n")
+                        reporte.append("📦 Internet Archive: ${ia.size}\n")
+                        reporte.append("🤗 Hugging Face: ${hf.size}\n")
+                        reporte.append("✅ En ambos lados: ${ambos.size}\n")
+                        if (soloIa.isEmpty() && soloHf.isEmpty()) {
+                            reporte.append("\n🎉 Quedaron parejos: ambos lados tienen las mismas películas.")
+                        } else {
+                            reporte.append("\n❌ Faltan en Hugging Face (solo en Archive): ${soloIa.size}\n")
+                            for (clave in soloIa.sorted()) {
+                                reporte.append("• ${tituloParaReporte(clave, ia[clave] ?: clave)}\n")
+                            }
+                            reporte.append("\n❌ Faltan en Internet Archive (solo en Hugging Face): ${soloHf.size}\n")
+                            for (clave in soloHf.sorted()) {
+                                reporte.append("• ${tituloParaReporte(clave, hf[clave] ?: clave)}\n")
+                            }
+                        }
+                        reporte.append("\nCapítulos de series/kdramas y derivados .ia.mp4 no cuentan como películas.")
+                        // Telegram corta mensajes largos: enviar en partes.
+                        var texto = reporte.toString()
+                        while (texto.length > 3900) {
+                            val corte = texto.lastIndexOf("\n", 3900).coerceAtLeast(1)
+                            sendTelegramMessage(chatId, texto.substring(0, corte))
+                            texto = texto.substring(corte + 1)
+                        }
+                        sendTelegramMessage(chatId, texto, withMenu = true)
+                        UploadTracker.addLog("REVISION: IA=${ia.size} HF=${hf.size} ambos=${ambos.size} soloIA=${soloIa.size} soloHF=${soloHf.size}")
+                    } catch (e: Exception) {
+                        sendTelegramMessage(chatId, "❌ Error en la revisión: ${e.message}\nNo se subió, copió ni borró nada.", withMenu = true)
+                    }
+                }
+            }
+
             "/capitulos" -> {
                 // Lista de capítulos desde TMDB TV (gratis, misma llave):
                 // /capitulos <nombre> [temporada]
@@ -2450,13 +2524,74 @@ class TelegramBotService : Service() {
         }
     }
 
+
+    /**
+     * Clave de película para comparar Archive y Hugging Face: el ID TMDB
+     * (nombres tmdb_id_hash.ext y viejos «Título [tmdb-id].ext» cuentan como
+     * la misma), o el hash en sin_tmdb_hash_... Capítulos de series/kdramas
+     * y archivos que no son video devuelven null.
+     */
+    private fun clavePelicula(nombreArchivo: String): String? {
+        val nombre = nombreArchivo.substringAfterLast("/")
+        val lower = nombre.lowercase()
+        if (!lower.endsWith(".mp4") && !lower.endsWith(".mkv")) return null
+        if (lower.contains("_kdrama-") || lower.contains("_serie-")) return null
+        Regex("tmdb_(\\d+)_").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
+        Regex("\\[tmdb-(\\d+)]").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
+        Regex("^movie_(\\d+)").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
+        Regex("sin_tmdb_([0-9a-f]{6,})_").find(lower)?.let { return "sin:" + it.groupValues[1] }
+        return "nombre:$lower"
+    }
+
+    /**
+     * Lista videos/ del dataset de Hugging Face siguiendo la paginación
+     * (encabezado Link) que pide el proveedor. Solo lectura; si la lista
+     * falla lanza error en vez de devolver vacío.
+     */
+    private suspend fun listarVideosHf(repoId: String, token: String): List<String> = withContext(Dispatchers.IO) {
+        val rutas = mutableListOf<String>()
+        var url: String? = "https://huggingface.co/api/datasets/$repoId/tree/main/videos"
+        while (url != null) {
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+            var siguiente: String? = null
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw Exception("Hugging Face respondió ${response.code} al listar videos/ de $repoId.")
+                }
+                val arr = JSONArray(response.body?.string() ?: "[]")
+                for (j in 0 until arr.length()) {
+                    val item = arr.getJSONObject(j)
+                    if (item.optString("type") == "file") rutas.add(item.getString("path"))
+                }
+                val link = response.header("Link") ?: ""
+                siguiente = Regex("<([^>]+)>;\\s*rel=\"next\"").find(link)?.groupValues?.get(1)
+            }
+            url = siguiente
+        }
+        rutas
+    }
+
+    /** Título legible para el reporte: TMDB si hay llave, si no el nombre. */
+    private suspend fun tituloParaReporte(clave: String, nombreArchivo: String): String {
+        if (clave.startsWith("tmdb:") && settings.getTmdbKey().isNotEmpty()) {
+            try {
+                val titulo = getArchiveUploader().fetchMovieTitleFromTmdb(clave.removePrefix("tmdb:"))
+                if (titulo.isNotBlank()) return "$titulo ($nombreArchivo)"
+            } catch (_: Exception) { }
+        }
+        return nombreArchivo
+    }
+
     private fun mainMenuMarkup(): JSONObject {
         fun button(text: String, data: String) = JSONObject().apply {
             put("text", text); put("callback_data", data)
         }
         val rows = org.json.JSONArray().apply {
             put(org.json.JSONArray().apply { put(button("🎬 Películas", "/sync mp4")); put(button("🎎 Kdramas", "/kdramas")); put(button("📺 Series", "/series")) })
-            put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")) })
+            put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")); put(button("🔎 Revisión", "/revision")) })
             put(org.json.JSONArray().apply { put(button("⚡ Estado", "/status")); put(button("💾 Respaldo", "/backup")) })
             put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
         }
