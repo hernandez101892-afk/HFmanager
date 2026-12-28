@@ -67,15 +67,15 @@ private val TMDB_SIMPLE_PATTERN = java.util.regex.Pattern.compile("tmdb_(\\d+)",
 private val TMDB_FALLBACK_PATTERN = java.util.regex.Pattern.compile("(\\d{5,8})")
 
 // ---- PALETA DE COLORES CYBERPUNK / HIGH-TECH ----
-private val CyberDarkSpace = Color(0xFF060913)
-private val CyberSlate = Color(0xFF0F1524)
-private val CyberPanel = Color(0xFF0C101F)
-private val CyberNeonCyan = Color(0xFF00F0FF)
-private val CyberNeonPurple = Color(0xFFBD00FF)
-private val CyberAlertRed = Color(0xFFFF0055)
-private val CyberSuccessGreen = Color(0xFF00FF66)
-private val CyberTextLight = Color(0xFFE2E8F0)
-private val CyberTextMuted = Color(0xFF475569)
+private val CyberDarkSpace = Color(0xFF0B0B0F)
+private val CyberSlate = Color(0xFF2A2A33)
+private val CyberPanel = Color(0xFF17171D)
+private val CyberNeonCyan = Color(0xFFE50914)
+private val CyberNeonPurple = Color(0xFFF5C518)
+private val CyberAlertRed = Color(0xFFE50914)
+private val CyberSuccessGreen = Color(0xFF2ECC71)
+private val CyberTextLight = Color(0xFFF5F5F7)
+private val CyberTextMuted = Color(0xFF9A9AA5)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
