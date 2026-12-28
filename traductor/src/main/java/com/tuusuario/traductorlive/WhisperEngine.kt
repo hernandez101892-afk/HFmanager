@@ -149,7 +149,7 @@ object WhisperEngine {
     }
 
     /** Texto + diagnóstico de qué capa descartó (para la burbuja). */
-    data class Resultado(val texto: String, val diag: String)
+    data class Resultado(val texto: String, val diag: String, val idioma: String = "")
 
     /**
      * Transcribe un pedazo de audio (16 kHz mono float) en su idioma original.
@@ -173,12 +173,13 @@ object WhisperEngine {
         val rc = WhisperLib.fullTranscribe(contextPtr, hilos, audio, idioma, false)
         if (rc != 0) throw IllegalStateException("Whisper falló en este pedazo (código $rc)")
         val detectado = WhisperLib.getDetectedLanguage(contextPtr)
-        // Idioma imposible: en auto los LIVE de Carlos son mandarín o
-        // inglés. ja/ko/yue cuentan como mandarín mal detectado (el modelo
+        // Idioma imposible: en auto los LIVE de Carlos son mandarín,
+        // inglés o vietnamita (2.6). ja/ko/yue cuentan como mandarín mal
+        // detectado (el modelo
         // base confunde seguido con audio de LIVE); otro idioma sí delata
         // música/ruido disfrazado de frase.
         if (idioma == "auto" && detectado.isNotEmpty() &&
-            detectado !in setOf("zh", "en", "es", "ja", "ko", "yue")
+            detectado !in setOf("zh", "en", "vi", "es", "ja", "ko", "yue")
         ) {
             Log.i("TraductorWhisper", "Pedazo descartado: idioma detectado $detectado")
             return Resultado("", "idioma=$detectado")
@@ -213,7 +214,7 @@ object WhisperEngine {
         return if (resultado.isEmpty() || motivoFinal != null) {
             Resultado("", if (resultado.isEmpty()) diag else "filtro texto ($motivoFinal)")
         } else {
-            Resultado(resultado, "ok idioma=$detectado")
+            Resultado(resultado, "ok idioma=$detectado", detectado)
         }
     }
 }

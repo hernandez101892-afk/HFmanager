@@ -32,7 +32,7 @@ class MainActivity : Activity() {
     private lateinit var idiomaSpinner: Spinner
     private lateinit var modoSpinner: Spinner
     private val modos = listOf("online" to "Rápido en línea (Space gratis)", "celular" to "En mi celular (sin internet)")
-    private val idiomas = listOf("auto" to "Automático", "zh" to "Mandarín", "en" to "Inglés")
+    private val idiomas = listOf("auto" to "Automático", "zh" to "Mandarín", "en" to "Inglés", "vi" to "Vietnamita")
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -218,9 +218,15 @@ class MainActivity : Activity() {
                     runOnUiThread { estadoModelo.text = "Descargando Whisper… $porcentaje%" }
                 }
                 runOnUiThread { estadoModelo.text = "Descargando español (ML Kit)…" }
-                val espanolOk = TraductorEs.asegurarModelo(
+                // Cada modelo por separado: si uno falla, los demás igual
+                // se descargan (con && el vietnamita quedaba tras el chino).
+                val zhOk = TraductorEs.asegurarModelo(
                     com.google.mlkit.nl.translate.TranslateLanguage.CHINESE
-                ) && TraductorEs.asegurarModelo()
+                )
+                val viOk = TraductorEs.asegurarModelo(
+                    com.google.mlkit.nl.translate.TranslateLanguage.VIETNAMESE
+                )
+                val espanolOk = zhOk && viOk && TraductorEs.asegurarModelo()
                 runOnUiThread {
                     estadoModelo.text = if (espanolOk) {
                         "✓ Whisper y español listos en tu celular. Sin cuotas."
