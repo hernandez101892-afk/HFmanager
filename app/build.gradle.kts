@@ -46,8 +46,8 @@ android {
         applicationId = "com.tuusuario.hfmanager"
         minSdk = 26
         targetSdk = 34 // 🚀 Evita cierres forzados del sistema en segundo plano
-        versionCode = 14
-        versionName = "1.13"
+        versionCode = 15
+        versionName = "1.14"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
