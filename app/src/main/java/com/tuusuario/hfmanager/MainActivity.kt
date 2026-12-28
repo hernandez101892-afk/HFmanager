@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.tuusuario.hfmanager.service.TelegramBotService
-import com.tuusuario.hfmanager.ui.SettingsScreen
+import com.tuusuario.hfmanager.ui.HomeScreen
 import com.tuusuario.hfmanager.ui.theme.HFManagerTheme
 
 class MainActivity : ComponentActivity() {
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    SettingsScreen()
+                    HomeScreen()
                 }
             }
         }
