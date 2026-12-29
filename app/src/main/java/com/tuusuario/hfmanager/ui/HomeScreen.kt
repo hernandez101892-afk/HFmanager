@@ -83,8 +83,20 @@ private fun clavePelicula(nombreArchivo: String): String? {
     Regex("tmdb_(\\d+)_").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
     Regex("\\[tmdb-(\\d+)]").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
     Regex("^movie_(\\d+)").find(lower)?.let { return "tmdb:" + it.groupValues[1] }
+    val slug = slugTituloUi(nombre)
+    if (slug.isNotEmpty()) return "titulo:$slug"
     Regex("sin_tmdb_([0-9a-f]{6,})_").find(lower)?.let { return "sin:" + it.groupValues[1] }
     return "nombre:$lower"
+}
+
+private fun slugTituloUi(nombreArchivo: String): String {
+    var t = nombreArchivo.substringAfterLast("/").substringBeforeLast(".")
+    t = t.replace(Regex("(?i)^sin_tmdb_[0-9a-f]{6,}_"), "")
+    t = t.replace(Regex("(?i)^sin[-_]tmdb[-_][0-9a-f]{6,}[-_]"), "")
+    t = t.replace(Regex("(?i)\\[tmdb-\\d+]"), "")
+    t = t.replace(Regex("(?i)^movie_\\d+"), "")
+    t = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+    return t.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
 }
 
 private fun tituloDeNombre(nombre: String): String {
@@ -306,6 +318,11 @@ fun HomeScreen() {
                     soloPendientes = false; refrescar()
                 }
                 BotonSecundario("Ajustes", Icons.Default.Tune, Modifier.weight(1f)) { pantalla = "ajustes" }
+            }
+        }
+        item {
+            BotonSecundario("Emparejar Archive ⇄ Hugging Face", Icons.Default.SwapHoriz, Modifier.fillMaxWidth()) {
+                enviarComando(context, "/emparejar")
             }
         }
         if (uploadState !is UploadTracker.UploadState.Idle) {
