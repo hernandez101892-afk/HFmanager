@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,6 +65,12 @@ private data class PeliculaUi(
     val enArchive: Boolean,
     val enHf: Boolean,
     val enCelular: Boolean,
+    // Archivos exactos por lado, para el borrado manual confirmado:
+    // si hay copias con nombre viejo y nuevo, van todas listadas.
+    val archivosArchive: List<String> = emptyList(),
+    val rutasHf: List<String> = emptyList(),
+    val archivosCelular: List<String> = emptyList(),
+    val tamanoMb: Long = 0,
 )
 
 private data class EstadoUi(
@@ -118,9 +126,9 @@ private fun enviarComando(context: Context, comando: String) {
     } catch (_: Exception) { }
 }
 
-private suspend fun listarHf(repoId: String, token: String): List<String> = withContext(Dispatchers.IO) {
+private suspend fun listarHf(repoId: String, token: String): List<Pair<String, Long>> = withContext(Dispatchers.IO) {
     val client = OkHttpClient()
-    val rutas = mutableListOf<String>()
+    val rutas = mutableListOf<Pair<String, Long>>()
     var url: String? = "https://huggingface.co/api/datasets/$repoId/tree/main/videos"
     while (url != null) {
         val req = Request.Builder().url(url).addHeader("Authorization", "Bearer $token").build()
@@ -130,7 +138,7 @@ private suspend fun listarHf(repoId: String, token: String): List<String> = with
             val arr = JSONArray(r.body?.string() ?: "[]")
             for (j in 0 until arr.length()) {
                 val item = arr.getJSONObject(j)
-                if (item.optString("type") == "file") rutas.add(item.getString("path"))
+                if (item.optString("type") == "file") rutas.add(item.getString("path") to item.optLong("size", 0L))
             }
             siguiente = Regex("<([^>]+)>;\\s*rel=\"next\"").find(r.header("Link") ?: "")?.groupValues?.get(1)
         }
@@ -149,22 +157,24 @@ private suspend fun cargarEstado(context: Context, settings: SettingsManager): E
     val uploader = ArchiveUploader(context, settings.getToken(), settings.getTargetRepoType(), settings.getTmdbKey())
     val iaFiles = uploader.listArchiveFilesDetailed(iaItem)
     if (iaFiles.isEmpty()) throw Exception("Internet Archive no devolvió archivos; conteo no disponible.")
-    val ia = linkedMapOf<String, String>()
+    val ia = linkedMapOf<String, MutableList<Pair<String, Long>>>()
     for (f in iaFiles) {
         if (f.source != "original") continue
         val c = clavePelicula(f.name) ?: continue
-        if (!ia.containsKey(c)) ia[c] = f.name
+        ia.getOrPut(c) { mutableListOf() }.add(f.name to f.size)
     }
-    val hf = linkedMapOf<String, String>()
-    for (path in listarHf(hfRepo, hfToken)) {
+    val hf = linkedMapOf<String, MutableList<Pair<String, Long>>>()
+    for ((path, size) in listarHf(hfRepo, hfToken)) {
         val nombre = path.substringAfterLast("/")
         val c = clavePelicula(nombre) ?: continue
-        if (!hf.containsKey(c)) hf[c] = nombre
+        hf.getOrPut(c) { mutableListOf() }.add(path to size)
     }
     if (hf.isEmpty()) throw Exception("Hugging Face no devolvió películas; conteo no disponible.")
 
-    // Celular: carpeta de películas, mismo criterio que /sync (desde 200 MB).
-    val local = linkedMapOf<String, String>()
+    // Celular: carpeta de películas. El conteo sigue siendo el de /sync
+    // (desde 200 MB), pero para borrar se listan también las copias
+    // locales más chicas de una película marcada.
+    val local = linkedMapOf<String, MutableList<Pair<String, Long>>>()
     val sinId = mutableListOf<String>()
     var celular: Int? = null
     val folderUri = settings.getTargetFolderUri()
@@ -172,27 +182,50 @@ private suspend fun cargarEstado(context: Context, settings: SettingsManager): E
         try {
             val dir = DocumentFile.fromTreeUri(context, Uri.parse(folderUri))
             val archivos = dir?.listFiles()?.filter {
-                it.isFile && it.length() >= 200L * 1024 * 1024 &&
+                it.isFile &&
                     (it.name?.lowercase()?.endsWith(".mp4") == true || it.name?.lowercase()?.endsWith(".mkv") == true)
             } ?: emptyList()
+            var conteo = 0
             for (f in archivos) {
                 val nombre = f.name ?: continue
+                val grande = f.length() >= 200L * 1024 * 1024
+                if (grande) conteo++
                 val c = clavePelicula(nombre)
-                if (c == null || c.startsWith("nombre:")) sinId.add(nombre)
-                else if (!local.containsKey(c)) local[c] = nombre
+                if (c == null || (grande && c.startsWith("nombre:"))) {
+                    if (grande) sinId.add(nombre)
+                } else if (grande || c in ia.keys || c in hf.keys) {
+                    // Chica solo si es copia local de una película que ya
+                    // está en la nube; si no, no ensucia la lista.
+                    local.getOrPut(c) { mutableListOf() }.add(nombre to f.length())
+                }
             }
-            celular = archivos.size
+            celular = conteo
         } catch (_: Exception) { celular = null }
     }
 
+    fun nombreVisible(nombres: List<String>): String? =
+        nombres.firstOrNull { it.startsWith("tmdb_") || it.startsWith("sin_tmdb_") } ?: nombres.firstOrNull()
     val claves = (ia.keys + hf.keys + local.keys).toSet()
     val peliculas = claves.map { c ->
+        val enIa = ia[c] ?: emptyList()
+        val enHf = hf[c] ?: emptyList()
+        val enLocal = local[c] ?: emptyList()
         PeliculaUi(
             clave = c,
-            nombre = ia[c] ?: hf[c] ?: local[c] ?: c,
-            enArchive = ia.containsKey(c),
-            enHf = hf.containsKey(c),
-            enCelular = local.containsKey(c),
+            nombre = nombreVisible(enIa.map { it.first })
+                ?: nombreVisible(enHf.map { it.first.substringAfterLast("/") })
+                ?: nombreVisible(enLocal.map { it.first }) ?: c,
+            enArchive = enIa.isNotEmpty(),
+            enHf = enHf.isNotEmpty(),
+            enCelular = enLocal.isNotEmpty(),
+            archivosArchive = enIa.map { it.first },
+            rutasHf = enHf.map { it.first },
+            archivosCelular = enLocal.map { it.first },
+            tamanoMb = maxOf(
+                enIa.maxOfOrNull { it.second } ?: 0L,
+                enHf.maxOfOrNull { it.second } ?: 0L,
+                enLocal.maxOfOrNull { it.second } ?: 0L,
+            ) / (1024 * 1024),
         )
     }.sortedWith(compareBy({ it.enArchive && it.enHf }, { tituloDeNombre(it.nombre).lowercase() }))
 
@@ -237,6 +270,18 @@ fun HomeScreen() {
                 BotonSecundario("Buscador", Icons.Default.Search, Modifier.weight(1f)) { pantalla = "buscador" }
             }
         }
+        return
+    }
+    if (pantalla == "borrar") {
+        PantallaBorrar(
+            estado = estado,
+            volver = { pantalla = "inicio" },
+            alEnviar = {
+                pantalla = "inicio"
+                // Dar tiempo al borrado en segundo plano y releer conteos.
+                scope.launch { kotlinx.coroutines.delay(6000); refrescar() }
+            },
+        )
         return
     }
     if (pantalla == "monitor" || pantalla == "buscador") {
@@ -323,6 +368,11 @@ fun HomeScreen() {
         item {
             BotonSecundario("Emparejar Archive ⇄ Hugging Face", Icons.Default.SwapHoriz, Modifier.fillMaxWidth()) {
                 enviarComando(context, "/emparejar")
+            }
+        }
+        item {
+            BotonSecundario("Borrar películas (Archive, HF y celular)", Icons.Default.Delete, Modifier.fillMaxWidth()) {
+                refrescar(); pantalla = "borrar"
             }
         }
         if (uploadState !is UploadTracker.UploadState.Idle) {
@@ -529,5 +579,184 @@ private fun Insignia(texto: String, activa: Boolean) {
         )
         Spacer(Modifier.width(3.dp))
         Text(texto, color = if (activa) Verde else Tenue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * Borrado manual película por película (aprobado por Carlos el
+ * 2026-12-28): marca las que se subieron por error o quedaron mal
+ * renombradas, confirma la lista exacta de archivos y el servicio
+ * borra de Archive, Hugging Face y celular, en ese orden. Aquí no se
+ * borra nada: solo se guarda la selección confirmada y se manda el
+ * comando interno; el servicio revalida contra las listas en vivo.
+ */
+@Composable
+private fun PantallaBorrar(estado: EstadoUi, volver: () -> Unit, alEnviar: () -> Unit) {
+    val context = LocalContext.current
+    var busqueda by remember { mutableStateOf("") }
+    var marcadas by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmar by remember { mutableStateOf(false) }
+    val lista = estado.peliculas.filter {
+        busqueda.isBlank() ||
+            tituloDeNombre(it.nombre).contains(busqueda, ignoreCase = true) ||
+            it.nombre.contains(busqueda, ignoreCase = true)
+    }.sortedBy { tituloDeNombre(it.nombre).lowercase() }
+    val seleccion = estado.peliculas.filter { it.clave in marcadas }
+
+    Column(Modifier.fillMaxSize().background(Fondo)) {
+        BarraSuperior("Borrar películas") { volver() }
+        Text(
+            "Marca las películas que se subieron por error o quedaron mal renombradas. " +
+                "Se borran de Archive, Hugging Face y tu celular, solo las marcadas y tras confirmar la lista exacta.",
+            color = Tenue, fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        OutlinedTextField(
+            value = busqueda,
+            onValueChange = { busqueda = it },
+            label = { Text("Buscar película") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Texto, unfocusedTextColor = Texto,
+                focusedBorderColor = Rojo, unfocusedBorderColor = Borde,
+                focusedLabelColor = Tenue, unfocusedLabelColor = Tenue,
+            ),
+        )
+        when {
+            estado.cargando -> Row(
+                Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = Rojo, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Revisando Archive, Hugging Face y celular…", color = Texto, fontSize = 14.sp)
+            }
+            estado.error != null ->
+                Text(estado.error!!, color = Rojo, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
+            lista.isEmpty() ->
+                Text("Sin películas para mostrar.", color = Tenue, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+        ) {
+            items(lista, key = { it.clave }) { p ->
+                val marcada = p.clave in marcadas
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tarjeta)
+                        .border(1.dp, if (marcada) Rojo else Borde, RoundedCornerShape(14.dp))
+                        .clickable { marcadas = if (marcada) marcadas - p.clave else marcadas + p.clave }
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = marcada,
+                        onCheckedChange = { marcadas = if (it) marcadas + p.clave else marcadas - p.clave },
+                        colors = CheckboxDefaults.colors(checkedColor = Rojo, uncheckedColor = Tenue),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            tituloDeNombre(p.nombre), color = Texto, fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            p.nombre + if (p.tamanoMb > 0) " · ${p.tamanoMb} MB" else "",
+                            color = Tenue, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val copias = p.archivosArchive.size + p.rutasHf.size + p.archivosCelular.size
+                        if (copias > 3) Text(
+                            "$copias archivos en total (copias con nombre viejo y nuevo)",
+                            color = Amarillo, fontSize = 11.sp,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Insignia("Archive", p.enArchive)
+                        Insignia("HF", p.enHf)
+                        Insignia("Celular", p.enCelular)
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("${seleccion.size} marcadas", color = Texto, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (seleccion.isNotEmpty()) {
+                BotonSecundario("Limpiar", Icons.Default.Close, Modifier.width(110.dp)) { marcadas = emptySet() }
+            }
+            Button(
+                onClick = { confirmar = true },
+                enabled = seleccion.isNotEmpty() && !estado.cargando,
+                colors = ButtonDefaults.buttonColors(containerColor = Rojo, contentColor = Color.White),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.height(52.dp),
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Borrar", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (confirmar) {
+        AlertDialog(
+            onDismissRequest = { confirmar = false },
+            containerColor = Tarjeta,
+            title = { Text("¿Borrar ${seleccion.size} película(s)?", color = Texto, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Se borran estos archivos exactos. No se puede deshacer:",
+                        color = Tenue, fontSize = 13.sp,
+                    )
+                    seleccion.forEach { p ->
+                        Column {
+                            Text(tituloDeNombre(p.nombre), color = Texto, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            p.archivosArchive.forEach {
+                                Text("📦 Archive: $it (+ derivados)", color = Tenue, fontSize = 11.sp)
+                            }
+                            p.rutasHf.forEach {
+                                Text("🤗 HF: $it", color = Tenue, fontSize = 11.sp)
+                            }
+                            p.archivosCelular.forEach {
+                                Text("📱 Celular: $it", color = Tenue, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val arr = JSONArray()
+                        seleccion.forEach { p ->
+                            arr.put(JSONObject().apply {
+                                put("clave", p.clave)
+                                put("nombre", p.nombre)
+                                put("archive", JSONArray(p.archivosArchive))
+                                put("hf", JSONArray(p.rutasHf))
+                                put("celular", JSONArray(p.archivosCelular))
+                            })
+                        }
+                        context.getSharedPreferences("hfmanager_pending", Context.MODE_PRIVATE)
+                            .edit().putString("pending_delete_json", arr.toString()).apply()
+                        confirmar = false
+                        enviarComando(context, "/borrar-confirmado")
+                        alEnviar()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Rojo, contentColor = Color.White),
+                ) { Text("Sí, borrar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmar = false }) { Text("Cancelar", color = Tenue) }
+            },
+        )
     }
 }

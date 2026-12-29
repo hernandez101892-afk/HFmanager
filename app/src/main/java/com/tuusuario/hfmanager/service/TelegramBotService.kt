@@ -128,6 +128,7 @@ class TelegramBotService : Service() {
 
     private var isBotRunning = false
     @Volatile private var emparejando = false
+    @Volatile private var borrando = false
     private var lastUpdateId = -1L // se carga de Ajustes al arrancar el polling
 
     // ⚙️ OkHttpClient para Telegram con tiempos de espera ampliados (120s) y reintentos automatizados
@@ -430,11 +431,14 @@ class TelegramBotService : Service() {
             args[0].lowercase()
         }
         
-        if (emparejando && command != "/cancel" && command in listOf("/sync", "/kdramas", "/series", "/repair", "/cleanup", "/upload", "/emparejar", "/m3u")) {
-            sendTelegramMessage(chatId, "⏳ Ya hay un emparejamiento en curso. Espera a que termine o manda /cancel.")
+        if ((emparejando || borrando) && command != "/cancel" && command in listOf("/sync", "/kdramas", "/series", "/repair", "/cleanup", "/upload", "/emparejar", "/m3u", "/borrar", "/borrar-confirmado", "/delete", "/rename")) {
+            sendTelegramMessage(chatId, if (borrando)
+                "⏳ Ya hay un borrado en curso. Espera a que termine o manda /cancel."
+            else
+                "⏳ Ya hay un emparejamiento en curso. Espera a que termine o manda /cancel.")
             return
         }
-        if (command in listOf("/sync", "/kdramas", "/series", "/repair", "/cleanup", "/emparejar")) {
+        if (command in listOf("/sync", "/kdramas", "/series", "/repair", "/cleanup", "/emparejar", "/borrar-confirmado")) {
             getSharedPreferences("hfmanager_pending", MODE_PRIVATE).edit().putString("pending_command", trimmedText).apply()
             // Proceso nuevo: limpiar la cancelación anterior, si no el
             // /repair y el /sync se cancelan solos al instante (la bandera
@@ -466,6 +470,7 @@ class TelegramBotService : Service() {
                     🧹 `/cleanup` - Borra duplicados viejos de Archive cuando ya existe la copia tmdb_id_hash idéntica.
                     🔎 `/revision` - Revisa Archive vs Hugging Face y reporta qué películas faltan en cada lado. Solo lectura: no sube, no copia y no borra nada.
                     🔄 `/emparejar` - Empareja solo Archive y Hugging Face: copia a cada lado las películas que le faltan y unifica nombres. No borra nada.
+                    🗑️ `/borrar` - Borrar películas marcadas por ti en la app (Archive, HF y celular), con confirmación de la lista exacta.
                 """.trimIndent()
                 sendTelegramMessage(chatId, helpText, withMenu = true)
                 UploadTracker.addLog("TELEGRAM: Respondiendo ayuda /help")
@@ -2085,6 +2090,18 @@ class TelegramBotService : Service() {
                 serviceScope.launch { emparejar(chatId) }
             }
 
+            "/borrar" -> {
+                // La selección y la confirmación viven en la app, película
+                // por película; desde Telegram no se borra a ciegas.
+                sendTelegramMessage(chatId, "🗑️ Para borrar, abre HFmanager en tu celular y toca «Borrar películas (Archive, HF y celular)». Ahí marcas las que se subieron por error o quedaron mal renombradas, confirmas la lista exacta de archivos y yo borro de Archive, Hugging Face y tu celular, con reporte ✅/❌ por película aquí.", withMenu = true)
+            }
+
+            "/borrar-confirmado" -> {
+                // Solo lo manda la app tras la confirmación de Carlos; la
+                // selección viaja en preferencias, no en el comando.
+                serviceScope.launch { borrarSeleccion(chatId) }
+            }
+
             "/capitulos" -> {
                 // Lista de capítulos desde TMDB TV (gratis, misma llave):
                 // /capitulos <nombre> [temporada]
@@ -2598,6 +2615,10 @@ class TelegramBotService : Service() {
             sendTelegramMessage(chatId, "⚠️ Para emparejar faltan datos en Ajustes: ítem de Internet Archive, repositorio y token de Hugging Face.")
             return
         }
+        if (borrando) {
+            sendTelegramMessage(chatId, "⏳ Ya hay un borrado en curso. Espera a que termine y vuelve a tocar Emparejar.")
+            return
+        }
         val estadoActual = UploadTracker.currentState.value
         if (estadoActual is UploadTracker.UploadState.Processing || estadoActual is UploadTracker.UploadState.Uploading) {
             sendTelegramMessage(chatId, "⏳ Ya hay una subida en curso. Espera a que termine y vuelve a tocar Emparejar.")
@@ -2820,6 +2841,231 @@ class TelegramBotService : Service() {
         }
     }
 
+
+    private data class SeleccionBorrar(
+        val clave: String, val nombre: String,
+        val archive: List<String>, val hf: List<String>, val celular: List<String>,
+    )
+
+    /** Borra rutas de Hugging Face en un solo commit deletedFile. */
+    private fun borrarEnHf(repoId: String, token: String, rutas: List<String>, titulo: String): Pair<Boolean, String> {
+        val ndjson = StringBuilder()
+        ndjson.append(JSONObject().apply {
+            put("key", "header")
+            put("value", JSONObject().apply {
+                put("summary", "Borrado manual confirmado en HFmanager: $titulo")
+                put("description", "")
+            })
+        }.toString()).append("\n")
+        for (ruta in rutas) {
+            ndjson.append(JSONObject().apply {
+                put("key", "deletedFile")
+                put("value", JSONObject().apply { put("path", ruta) })
+            }.toString()).append("\n")
+        }
+        val request = Request.Builder()
+            .url("https://huggingface.co/api/datasets/$repoId/commit/main")
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "application/x-ndjson")
+            // Bytes exactos sin charset, como en la subida LFS: con
+            // charset el Hub rechaza el commit.
+            .post(ndjson.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/x-ndjson".toMediaType()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) true to ""
+                else false to "Hugging Face respondió ${response.code}: ${(response.body?.string() ?: "").take(200)}"
+            }
+        } catch (e: Exception) {
+            false to "Hugging Face: ${e.message}"
+        }
+    }
+
+    /**
+     * Borrado manual confirmado en la app (aprobado por Carlos el
+     * 2026-12-28): solo las películas que marcó y confirmó, revalidadas
+     * contra las listas en vivo de Archive y Hugging Face antes de
+     * borrar. Orden Archive → Hugging Face → celular al final, para no
+     * perder la copia local si la nube falla; si un lado falla, esa
+     * película se detiene ahí y se sigue con la siguiente. Las listas
+     * M3U solo se regeneran si todo salió bien y verificado.
+     */
+    private suspend fun borrarSeleccion(chatId: String) {
+        val prefs = getSharedPreferences("hfmanager_pending", MODE_PRIVATE)
+        val json = prefs.getString("pending_delete_json", null)
+        // Una sola vez: la selección confirmada no se reejecuta al reiniciar.
+        prefs.edit().remove("pending_delete_json").apply()
+        fun listaStrings(obj: JSONObject, clave: String): List<String> {
+            val arr = obj.optJSONArray(clave) ?: return emptyList()
+            return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
+        }
+        val seleccion = try {
+            val arr = JSONArray(json ?: "[]")
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                SeleccionBorrar(
+                    o.optString("clave"), o.optString("nombre"),
+                    listaStrings(o, "archive"), listaStrings(o, "hf"), listaStrings(o, "celular"),
+                )
+            }.filter { it.archive.isNotEmpty() || it.hf.isNotEmpty() || it.celular.isNotEmpty() }
+        } catch (e: Exception) {
+            sendTelegramMessage(chatId, "❌ No pude leer la selección de borrado: ${e.message}\nNo se borró nada.", withMenu = true)
+            return
+        }
+        if (seleccion.isEmpty()) {
+            sendTelegramMessage(chatId, "🗑️ No hay películas marcadas para borrar. Márcalas en la app, en «Borrar películas».", withMenu = true)
+            return
+        }
+        val iaItem = settings.getTargetRepo()
+        val hfRepo = settings.getHfBackupRepo()
+        val hfToken = settings.getHfBackupToken()
+        if (iaItem.isEmpty() || hfRepo.isEmpty() || hfToken.isEmpty()) {
+            sendTelegramMessage(chatId, "⚠️ Para borrar faltan datos en Ajustes: ítem de Internet Archive, repositorio y token de Hugging Face. No se borró nada.")
+            return
+        }
+        if (emparejando || borrando) {
+            sendTelegramMessage(chatId, "⏳ Ya hay otro flujo en curso. Espera a que termine y vuelve a confirmar el borrado en la app.")
+            return
+        }
+        val estadoActual = UploadTracker.currentState.value
+        if (estadoActual is UploadTracker.UploadState.Processing || estadoActual is UploadTracker.UploadState.Uploading) {
+            sendTelegramMessage(chatId, "⏳ Ya hay una subida en curso. Espera a que termine y vuelve a confirmar el borrado en la app.")
+            return
+        }
+        borrando = true
+        try {
+            sendTelegramMessage(chatId, "🗑️ Borrando ${seleccion.size} película(s) marcadas por ti. Reviso las listas en vivo antes de borrar; nada más se toca.")
+            val iaVivos = getArchiveUploader().listArchiveFilesDetailed(iaItem)
+                .filter { it.source == "original" }.map { it.name }.toSet()
+            if (iaVivos.isEmpty()) throw Exception("Internet Archive no devolvió archivos; no borro a ciegas.")
+            val hfVivos = listarVideosHfDetalle(hfRepo, hfToken).map { it.path }.toSet()
+            if (hfVivos.isEmpty()) throw Exception("Hugging Face no devolvió películas; no borro a ciegas.")
+            // Celular: carpeta de películas, por nombre exacto.
+            val locales = mutableMapOf<String, DocumentFile>()
+            var carpetaOk = false
+            val folderUri = settings.getTargetFolderUri()
+            if (folderUri.isNotEmpty()) {
+                try {
+                    val dir = DocumentFile.fromTreeUri(applicationContext, Uri.parse(folderUri))
+                    if (dir != null && dir.exists()) {
+                        carpetaOk = true
+                        for (f in dir.listFiles()) {
+                            val n = f.name
+                            if (f.isFile && n != null) locales[n] = f
+                        }
+                    }
+                } catch (_: Exception) { carpetaOk = false }
+            }
+
+            var hechas = 0
+            var cancelado = false
+            val fallos = mutableListOf<String>()
+            for ((indice, sel) in seleccion.withIndex()) {
+                if (UploadTracker.isCancelled.value) { cancelado = true; break }
+                UploadTracker.updateState(UploadTracker.UploadState.Processing(sel.nombre, "Borrando ${indice + 1}/${seleccion.size}…"))
+                updateNotification("Borrando ${indice + 1}/${seleccion.size}: ${sel.nombre}")
+                try {
+                    // Revalidar: solo archivos confirmados que siguen vivos
+                    // y cuya clave coincide con la película marcada.
+                    val enArchive = sel.archive.filter { it in iaVivos && clavePelicula(it) == sel.clave }
+                    val enHf = sel.hf.filter { it in hfVivos && clavePelicula(it.substringAfterLast("/")) == sel.clave }
+                    val enCelular = sel.celular.filter { it in locales }
+                    if (sel.celular.isNotEmpty() && !carpetaOk) {
+                        throw Exception("no pude abrir tu carpeta de películas; no toqué ningún lado de esta película")
+                    }
+                    if (enArchive.isEmpty() && enHf.isEmpty() && enCelular.isEmpty()) {
+                        hechas++
+                        sendTelegramMessage(chatId, "✅ ${indice + 1}/${seleccion.size} ${sel.nombre}: ya no estaba en ningún lado.")
+                        continue
+                    }
+                    // 1) Archive, con derivados (.ia.mp4 y miniaturas).
+                    for (nombre in enArchive) {
+                        if (UploadTracker.isCancelled.value) { cancelado = true; break }
+                        if (!getArchiveUploader().deleteArchiveFile(iaItem, nombre, cascade = true)) {
+                            throw Exception("Archive no aceptó borrar $nombre; Hugging Face y tu celular no se tocaron")
+                        }
+                    }
+                    if (cancelado) break
+                    // 2) Hugging Face, un commit por película.
+                    if (enHf.isNotEmpty()) {
+                        val (ok, error) = borrarEnHf(hfRepo, hfToken, enHf, sel.nombre)
+                        if (!ok) throw Exception("$error; tu celular no se tocó" +
+                            if (enArchive.isNotEmpty()) " (en Archive ya se borró)" else "")
+                    }
+                    if (UploadTracker.isCancelled.value) { cancelado = true; break }
+                    // 3) Celular, al final.
+                    for (nombre in enCelular) {
+                        val archivo = locales[nombre]
+                        if (archivo != null && archivo.exists() && !archivo.delete()) {
+                            throw Exception("no pude borrar $nombre de tu celular" +
+                                if (enArchive.isNotEmpty() || enHf.isNotEmpty()) " (en la nube ya se borró)" else "")
+                        }
+                    }
+                    hechas++
+                    val lados = mutableListOf<String>()
+                    if (enArchive.isNotEmpty()) lados.add("Archive ${enArchive.size}")
+                    if (enHf.isNotEmpty()) lados.add("HF ${enHf.size}")
+                    if (enCelular.isNotEmpty()) lados.add("celular ${enCelular.size}")
+                    sendTelegramMessage(chatId, "✅ ${indice + 1}/${seleccion.size} ${sel.nombre}: borrada (${lados.joinToString(", ")} archivo(s)).")
+                } catch (e: Exception) {
+                    fallos.add("${sel.nombre}: ${e.message}")
+                    sendTelegramMessage(chatId, "❌ ${indice + 1}/${seleccion.size} ${sel.nombre}: ${e.message}\nSigo con la siguiente.")
+                }
+            }
+            if (cancelado) {
+                sendTelegramMessage(chatId, "🛑 Borrado cancelado. Hechas $hechas de ${seleccion.size}; lo ya borrado no vuelve y las listas M3U no se tocaron.")
+            }
+
+            // Conteo final honesto releyendo ambos lados, y verificación
+            // de que los archivos confirmados ya no aparecen (Archive
+            // puede tardar unos segundos en reflejar el borrado).
+            var conteoFinal = ""
+            var verificado = fallos.isEmpty() && !cancelado
+            try {
+                var iaFinal = emptySet<String>()
+                var hfFinal = emptySet<String>()
+                for (intento in 1..3) {
+                    iaFinal = getArchiveUploader().listArchiveFilesDetailed(iaItem)
+                        .filter { it.source == "original" }.map { it.name }.toSet()
+                    hfFinal = listarVideosHfDetalle(hfRepo, hfToken).map { it.path }.toSet()
+                    val quedan = seleccion.any { sel ->
+                        sel.archive.any { it in iaFinal } || sel.hf.any { it in hfFinal }
+                    }
+                    if (!quedan) break
+                    if (intento < 3) delay(5000) else if (verificado) {
+                        verificado = false
+                        fallos.add("algún archivo confirmado todavía se ve en Archive o Hugging Face; puede ser tardanza en reflejar el borrado, revísalo con Revisión")
+                    }
+                }
+                val iaClaves = iaFinal.mapNotNull { clavePelicula(it) }.toSet()
+                val hfClaves = hfFinal.mapNotNull { clavePelicula(it.substringAfterLast("/")) }.toSet()
+                conteoFinal = "\n📦 Archive: ${iaClaves.size} películas · 🤗 Hugging Face: ${hfClaves.size} películas"
+            } catch (e: Exception) {
+                verificado = false
+                conteoFinal = "\nNo pude releer el conteo final: ${e.message}"
+            }
+            val resumen = StringBuilder("🗑️ *Borrado terminado*\nPelículas borradas: $hechas de ${seleccion.size}")
+            if (fallos.isNotEmpty()) resumen.append("\nFallos:\n• " + fallos.joinToString("\n• "))
+            resumen.append(conteoFinal)
+            if (verificado && hechas > 0) {
+                resumen.append("\n📺 Regenero las listas M3U…")
+                sendTelegramMessage(chatId, resumen.toString().take(3900), withMenu = true)
+                borrando = false
+                handleTelegramCommand(chatId, "/m3u")
+            } else {
+                if (hechas > 0 && !cancelado) resumen.append("\n📺 Las listas M3U no se tocaron porque no todo salió bien; manda /m3u cuando quieras.")
+                sendTelegramMessage(chatId, resumen.toString().take(3900), withMenu = true)
+            }
+            UploadTracker.addLog("BORRAR: hechas=$hechas/${seleccion.size} fallos=${fallos.size} cancelado=$cancelado")
+        } catch (e: Exception) {
+            sendTelegramMessage(chatId, "❌ Error borrando: ${e.message}\nLas listas M3U no se tocaron.", withMenu = true)
+        } finally {
+            borrando = false
+            UploadTracker.updateState(UploadTracker.UploadState.Idle)
+            updateNotification("Bot listo")
+        }
+    }
+
     /**
      * Clave de película para comparar Archive y Hugging Face: el ID TMDB
      * (nombres tmdb_id_hash.ext y viejos «Título [tmdb-id].ext» cuentan como
@@ -2893,7 +3139,7 @@ class TelegramBotService : Service() {
             put(org.json.JSONArray().apply { put(button("🎬 Películas", "/sync mp4")); put(button("🎎 Kdramas", "/kdramas")); put(button("📺 Series", "/series")) })
             put(org.json.JSONArray().apply { put(button("📺 Generar M3U", "/m3u")); put(button("📚 Catálogo", "/catalog")); put(button("🔎 Revisión", "/revision")) })
             put(org.json.JSONArray().apply { put(button("🔄 Emparejar", "/emparejar")); put(button("⚡ Estado", "/status")); put(button("💾 Respaldo", "/backup")) })
-            put(org.json.JSONArray().apply { put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
+            put(org.json.JSONArray().apply { put(button("🗑️ Borrar", "/borrar")); put(button("🧹 Limpiar duplicados", "/cleanup")); put(button("❓ Ayuda", "/help")) })
         }
         return JSONObject().put("inline_keyboard", rows)
     }

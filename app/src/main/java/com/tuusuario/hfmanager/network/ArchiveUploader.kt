@@ -294,11 +294,17 @@ class ArchiveUploader(
         client.newCall(request).execute().use { it.isSuccessful }
     }
 
-    suspend fun deleteArchiveFile(itemIdentifier: String, fileName: String): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Borra un archivo del ítem. Con cascade=true también caen sus
+     * derivados (.ia.mp4, miniaturas), como pide el proveedor con
+     * x-archive-cascade-delete:1; solo se usa al borrar la película
+     * completa, nunca al limpiar duplicados o renombrar.
+     */
+    suspend fun deleteArchiveFile(itemIdentifier: String, fileName: String, cascade: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("https://s3.us.archive.org/$itemIdentifier/${Uri.encode(fileName)}")
             .addHeader("Authorization", "LOW $accessKey:$secretKey")
-            .addHeader("x-archive-cascade-delete", "0")
+            .addHeader("x-archive-cascade-delete", if (cascade) "1" else "0")
             .delete()
             .build()
         client.newCall(request).execute().use { it.isSuccessful || it.code == 204 }
